@@ -38,11 +38,17 @@
           "required": ["baseColor", "orm", "worldNormal"],
           "properties": {
             "baseColor": { "$ref": "#/$defs/atlasRect" },
-            "orm": { "$ref": "#/$defs/atlasRect" },
-            "worldNormal": { "$ref": "#/$defs/atlasRect" },
+            "orm": {
+              "$ref": "#/$defs/atlasRect",
+              "description": "orme pages pack AO, roughness, metallic and emission intensity."
+            },
+            "worldNormal": {
+              "$ref": "#/$defs/atlasRect",
+              "description": "For packs with orme pages, RGB is World Normal and A is the rim mask."
+            },
             "emission": {
               "$ref": "#/$defs/atlasRect",
-              "description": "Omit to disable emission for this frame."
+              "description": "Separate color map in legacy exports. On orme pages emission is packed in alpha."
             }
           }
         },

@@ -4,6 +4,8 @@ import math
 
 import bpy
 
+from .rim_mask import FADE_ANGLE_SOCKET, MASK_SOCKET, SECTOR_ANGLE_SOCKET, STRENGTH_SOCKET
+
 
 DEFAULT_STEPS = 6
 MAX_STEPS = 16
@@ -22,6 +24,75 @@ def math_node(tree, operation, first, second=0.0, *, at, label=""):
         else:
             socket.default_value = value
     return node.outputs[0]
+
+
+def rim_backlight_weight(tree, view_dot, fade_angle, *, at):
+    """Fade in over the configured interval behind the camera-facing hemisphere."""
+    x, y = at
+    limit = math.pi / 2
+    angle = math_node(tree, 'ARCCOSINE', view_dot, at=(x, y))
+    width = math_node(tree, 'MAXIMUM', fade_angle, 1e-6, at=(x, y - 180))
+    end = math_node(tree, 'ADD', limit, width, at=(x + 190, y - 180))
+    curve = tree.nodes.new('ShaderNodeMapRange')
+    curve.label = "Backlight Fade"
+    curve.interpolation_type = 'SMOOTHSTEP'
+    curve.clamp = True
+    curve.location = (x + 380, y)
+    curve.inputs['From Min'].default_value = limit
+    tree.links.new(angle, curve.inputs['Value'])
+    tree.links.new(end, curve.inputs['From Max'])
+    hard = math_node(tree, 'LESS_THAN', view_dot, 0, at=(x + 380, y + 180))
+    use_fade = math_node(tree, 'GREATER_THAN', fade_angle, 0, at=(x + 380, y + 360))
+    mix = tree.nodes.new('ShaderNodeMix')
+    mix.data_type = 'FLOAT'
+    mix.location = (x + 580, y)
+    tree.links.new(use_fade, mix.inputs['Factor'])
+    tree.links.new(hard, mix.inputs['A'])
+    tree.links.new(curve.outputs['Result'], mix.inputs['B'])
+    return mix.outputs['Result']
+
+
+def rim_sector_weight(tree, view, light, normal, sector_angle, *, at):
+    """Weight the silhouette by the signed alignment of its screen-space directions."""
+    x, y = at
+    link = tree.links.new
+
+    def vector(operation, inputs, output, location):
+        node = tree.nodes.new('ShaderNodeVectorMath')
+        node.operation = operation
+        node.location = location
+        for value, socket in zip(inputs, node.inputs):
+            link(value, socket)
+        return node.outputs[output]
+
+    def curve(value, end, limits, label, location):
+        node = tree.nodes.new('ShaderNodeMapRange')
+        node.label = label
+        node.interpolation_type = 'SMOOTHSTEP'
+        node.clamp = True
+        node.location = location
+        node.inputs['From Min'].default_value = 0
+        node.inputs['To Min'].default_value, node.inputs['To Max'].default_value = limits
+        link(value, node.inputs['Value'])
+        if isinstance(end, bpy.types.NodeSocket):
+            link(end, node.inputs['From Max'])
+        else:
+            node.inputs['From Max'].default_value = end
+        return node.outputs['Result']
+
+    # Crossing both vectors with view projects them into the image plane and
+    # rotates both projections equally, preserving their signed alignment.
+    light_plane = vector('CROSS_PRODUCT', (view, light), 'Vector', (x, y))
+    normal_plane = vector('CROSS_PRODUCT', (view, normal), 'Vector', (x, y - 230))
+    light_direction = vector('NORMALIZE', (light_plane,), 'Vector', (x + 170, y))
+    normal_direction = vector('NORMALIZE', (normal_plane,), 'Vector', (x + 170, y - 230))
+    alignment = vector('DOT_PRODUCT', (light_direction, normal_direction), 'Value', (x + 340, y))
+    azimuth = math_node(tree, 'ARCCOSINE', alignment, at=(x + 530, y))
+    arc = curve(azimuth, sector_angle, (1, 0), "Rim Sector", (x + 720, y))
+    projected_length = vector('LENGTH', (light_plane,), 'Value', (x + 340, y - 230))
+    axis = curve(projected_length, math.sin(math.radians(10)), (0, 1),
+                 "View Axis Fade", (x + 720, y - 300))
+    return math_node(tree, 'MULTIPLY', arc, axis, at=(x + 920, y))
 
 
 def _cycles_band_group():
@@ -183,6 +254,10 @@ def _eevee_diffuse_group():
         (STEPS_SOCKET, 'NodeSocketInt'),
         ("Metallic", 'NodeSocketFloat'),
         ("AO Weight", 'NodeSocketFloat'),
+        (MASK_SOCKET, 'NodeSocketFloat'),
+        (STRENGTH_SOCKET, 'NodeSocketFloat'),
+        (FADE_ANGLE_SOCKET, 'NodeSocketFloat'),
+        (SECTOR_ANGLE_SOCKET, 'NodeSocketFloat'),
     ):
         tree.interface.new_socket(name=name, in_out='INPUT', socket_type=kind)
     tree.interface.new_socket(name="Diffuse", in_out='OUTPUT', socket_type='NodeSocketShader')
@@ -272,11 +347,39 @@ def _eevee_diffuse_group():
     radiance.location = (1640, -220)
     link(color.outputs['Vector'], radiance.inputs[0])
     link(albedo.outputs['Vector'], radiance.inputs[1])
+
+    geometry = nodes.new('ShaderNodeNewGeometry')
+    geometry.location = (80, -1100)
+    angle = nodes.new('ShaderNodeVectorMath')
+    angle.operation = 'DOT_PRODUCT'
+    angle.location = (280, -1100)
+    link(geometry.outputs['Incoming'], angle.inputs[0])
+    link(surface_light.outputs['Direction'], angle.inputs[1])
+    behind = rim_backlight_weight(tree, angle.outputs['Value'], inputs[FADE_ANGLE_SOCKET],
+                                 at=(470, -1750))
+    rim = math_node(tree, 'MULTIPLY', inputs[MASK_SOCKET], inputs[STRENGTH_SOCKET], at=(470, -1300))
+    rim = math_node(tree, 'MULTIPLY', rim, behind, at=(670, -1110))
+    rim = math_node(tree, 'MULTIPLY', rim, unstepped, at=(870, -1110))
+    sector = rim_sector_weight(
+        tree, geometry.outputs['Incoming'], surface_light.outputs['Direction'],
+        normal.outputs['Vector'], inputs[SECTOR_ANGLE_SOCKET], at=(470, -2350),
+    )
+    rim = math_node(tree, 'MULTIPLY', rim, sector, at=(1080, -1110))
+    rim_color = nodes.new('ShaderNodeVectorMath')
+    rim_color.operation = 'SCALE'
+    rim_color.location = (1280, -1110)
+    link(light.outputs['Color'], rim_color.inputs[0])
+    link(rim, rim_color.inputs['Scale'])
+    combined = nodes.new('ShaderNodeVectorMath')
+    combined.operation = 'ADD'
+    combined.location = (1840, -220)
+    link(radiance.outputs['Vector'], combined.inputs[0])
+    link(rim_color.outputs['Vector'], combined.inputs[1])
     accumulate = nodes.new('ShaderNodeLightAccumulation')
-    accumulate.location = (1840, -220)
-    link(radiance.outputs['Vector'], accumulate.inputs['Diffuse Light'])
+    accumulate.location = (2050, -220)
+    link(combined.outputs['Vector'], accumulate.inputs['Diffuse Light'])
     output = nodes.new('NodeGroupOutput')
-    output.location = (2050, -220)
+    output.location = (2250, -220)
     link(accumulate.outputs['Shader'], output.inputs['Diffuse'])
     return tree
 
@@ -288,7 +391,8 @@ def eevee_diffuse(tree, inputs, inverse_ao, ao_material_weight):
     diffuse = tree.nodes.new('ShaderNodeGroup')
     diffuse.node_tree = _eevee_diffuse_group()
     diffuse.location = (760, 500)
-    for name in ('Base Color', 'Surface Normal', STEPS_SOCKET, 'Metallic'):
+    for name in ('Base Color', 'Surface Normal', STEPS_SOCKET, 'Metallic',
+                 MASK_SOCKET, STRENGTH_SOCKET, FADE_ANGLE_SOCKET, SECTOR_ANGLE_SOCKET):
         tree.links.new(inputs[name], diffuse.inputs[name])
     tree.links.new(ao_weight, diffuse.inputs['AO Weight'])
     return diffuse.outputs['Diffuse']

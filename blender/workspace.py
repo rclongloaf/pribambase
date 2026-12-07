@@ -100,6 +100,11 @@ def workspace_manifest(scene: bpy.types.Scene, manifest_path: Path) -> dict[str,
             "material_image": state.material_image.name if state.material_image is not None else "",
             "emission_strength": state.emission_strength,
             "toon_steps": state.toon_steps,
+            "rim_enabled": state.rim_enabled,
+            "rim_width": state.rim_width,
+            "rim_strength": state.rim_strength,
+            "rim_fade_angle": math.degrees(state.rim_fade_angle),
+            "rim_sector_angle": math.degrees(state.rim_sector_angle),
             "padding": state.projection_padding,
             "auto_grow": state.projection_auto_grow,
             "canvas": {
@@ -184,6 +189,13 @@ def load_manifest(scene: bpy.types.Scene, manifest_path: Path) -> None:
         state.material_image = bpy.data.images.get(material_image_name)
         state.emission_strength = float(projection_data.get("emission_strength", 2.0))
         state.toon_steps = int(projection_data.get("toon_steps", state.toon_steps))
+        state.rim_width = int(projection_data.get("rim_width", state.rim_width))
+        state.rim_strength = float(projection_data.get("rim_strength", state.rim_strength))
+        if "rim_fade_angle" in projection_data:
+            state.rim_fade_angle = math.radians(float(projection_data["rim_fade_angle"]))
+        if "rim_sector_angle" in projection_data:
+            state.rim_sector_angle = math.radians(float(projection_data["rim_sector_angle"]))
+        state.rim_enabled = bool(projection_data.get("rim_enabled", state.rim_enabled))
         state.projection_padding = int(projection_data.get("padding", 2))
         state.projection_auto_grow = bool(projection_data.get("auto_grow", True))
         canvas = projection_data.get("canvas", {})
@@ -501,10 +513,26 @@ def on_depsgraph_update(scene: bpy.types.Scene, depsgraph) -> None:
         from . import normals
 
         normals.mark_geometry_dirty(scene, all_frames=True)
+    if scene.sb_state.rim_enabled and scene.sb_state.projection_material is not None and (
+        bounds_changed or any(
+            isinstance(item, (bpy.types.Light, bpy.types.Collection))
+            or isinstance(item, bpy.types.Object) and item.type == 'LIGHT'
+            for item in updated
+        )
+    ):
+        if not bpy.app.timers.is_registered(_rim_material_timer):
+            bpy.app.timers.register(_rim_material_timer, first_interval=0.05)
     # The scene camera is only a viewing aid. Guides always use the canonical
     # global projection camera, so moving the user's camera is intentionally ignored.
     if render_changed and addon.server_up:
         mark_current_frame_dirty(scene)
+
+
+def _rim_material_timer():
+    scene = getattr(bpy.context, "scene", None)
+    if scene is not None and hasattr(scene, "sb_state") and not is_rendering():
+        projection.update_project_material(scene)
+    return None
 
 
 def on_frame_change(scene: bpy.types.Scene) -> None:
@@ -605,7 +633,7 @@ def on_save(scene: bpy.types.Scene) -> None:
 
 def reset_runtime() -> None:
     global _rendering, _batch_restore_frame, _last_projection_frame, _last_error
-    for timer in (_auto_render_timer, _batch_render_timer, _normal_frame_timer):
+    for timer in (_auto_render_timer, _batch_render_timer, _normal_frame_timer, _rim_material_timer):
         if bpy.app.timers.is_registered(timer):
             bpy.app.timers.unregister(timer)
     _dirty_frames.clear()

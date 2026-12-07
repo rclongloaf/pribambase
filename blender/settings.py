@@ -20,9 +20,12 @@
 
 """Persistent Blender properties and add-on preferences."""
 
+import math
+
 import bpy
 
 from .addon import addon
+from .rim_mask import DEFAULT_FADE_ANGLE, DEFAULT_SECTOR_ANGLE, DEFAULT_WIDTH, MAX_WIDTH, MIN_SECTOR_ANGLE
 from .toon import DEFAULT_STEPS, MAX_STEPS
 
 
@@ -141,6 +144,51 @@ class SB_State(bpy.types.PropertyGroup):
         min=0,
         max=MAX_STEPS,
         update=_update_project_material,
+    )
+
+    rim_enabled: bpy.props.BoolProperty(
+        name="Rim Lighting",
+        description="Light the projected silhouette from sources behind the object",
+        default=True,
+        update=_update_world_normal,
+    )
+
+    rim_width: bpy.props.IntProperty(
+        name="Rim Width",
+        description="Inner width of the silhouette band in projection pixels",
+        default=DEFAULT_WIDTH,
+        min=1,
+        max=MAX_WIDTH,
+        update=_update_world_normal,
+    )
+
+    rim_strength: bpy.props.FloatProperty(
+        name="Rim Strength",
+        description="Brightness of the rim light",
+        default=1.0,
+        min=0.0,
+        soft_max=4.0,
+        update=_update_world_normal,
+    )
+
+    rim_fade_angle: bpy.props.FloatProperty(
+        name="Rim Fade Angle",
+        description="Angle over which the rim reaches full strength past 90 degrees. Set 0 for a hard switch",
+        subtype='ANGLE',
+        default=DEFAULT_FADE_ANGLE,
+        min=0.0,
+        max=math.pi / 2,
+        update=_update_world_normal,
+    )
+
+    rim_sector_angle: bpy.props.FloatProperty(
+        name="Rim Sector Angle",
+        description="Angle from the projected light direction at which the rim fades to zero",
+        subtype='ANGLE',
+        default=DEFAULT_SECTOR_ANGLE,
+        min=MIN_SECTOR_ANGLE,
+        max=math.pi / 2,
+        update=_update_world_normal,
     )
 
     normal_schema: bpy.props.IntProperty(default=0, options={'HIDDEN'})

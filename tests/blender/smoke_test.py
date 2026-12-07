@@ -150,9 +150,9 @@ def main() -> None:
             if node.get("pribambase_role") == "master"
         )
         master_tree = master.node_tree
-        assert material.get("pribambase_material_schema") == 10
+        assert material.get("pribambase_material_schema") == 13
         assert master_tree.name == projection.MASTER_GROUP_NAME
-        assert master_tree.get("pribambase_material_schema") == 5
+        assert master_tree.get("pribambase_material_schema") == 8
         assert master_tree.get("pribambase_ao_mode") == "light-weighted-eevee"
         assert master.outputs.get("EEVEE Shader") is not None
         assert master.outputs.get("Cycles Shader") is not None
@@ -162,6 +162,12 @@ def main() -> None:
         assert master.inputs.get("Emission Mask") is not None
         assert master.inputs.get("Surface Normal") is not None
         assert master.inputs["Toon Steps"].default_value == 6
+        assert state.rim_enabled and state.rim_width == 1
+        assert master.inputs["Rim Strength"].default_value == 1
+        assert math.isclose(math.degrees(state.rim_fade_angle), 30, abs_tol=1e-4)
+        assert master.inputs["Rim Fade Angle"].default_value == state.rim_fade_angle
+        assert math.isclose(math.degrees(state.rim_sector_angle), 30, abs_tol=1e-4)
+        assert master.inputs["Rim Sector Angle"].default_value == state.rim_sector_angle
 
         def role(name):
             return next(
@@ -234,12 +240,16 @@ def main() -> None:
         assert master.inputs["Emission Strength"].default_value == 3.5
         state.toon_steps = 8
         assert master.inputs["Toon Steps"].default_value == 8
+        state.rim_width = 2
+        state.rim_strength = 0.75
+        state.rim_fade_angle = math.radians(45)
+        state.rim_sector_angle = math.radians(50)
 
         # Existing project materials are rebuilt in-place and keep their
         # scene-level controls when the add-on is reloaded.
-        material["pribambase_material_schema"] = 9
+        material["pribambase_material_schema"] = 12
         projection.update_project_material(scene)
-        assert material.get("pribambase_material_schema") == 10
+        assert material.get("pribambase_material_schema") == 13
         master = next(
             node
             for node in material.node_tree.nodes
@@ -248,6 +258,25 @@ def main() -> None:
         assert master.node_tree.name == projection.MASTER_GROUP_NAME
         assert master.inputs["Emission Strength"].default_value == 3.5
         assert master.inputs["Toon Steps"].default_value == 8
+        assert master.inputs["Rim Strength"].default_value == 0.75 and state.rim_width == 2
+        assert master.inputs["Rim Fade Angle"].default_value == state.rim_fade_angle
+        assert master.inputs["Rim Sector Angle"].default_value == state.rim_sector_angle
+        cycles_rim = next((node for node in material.node_tree.nodes
+                           if node.get("pribambase_role") == "cycles-rim"), None)
+        if cycles_rim is not None:
+            assert cycles_rim.inputs["Rim Fade Angle"].default_value == state.rim_fade_angle
+            assert cycles_rim.inputs["Rim Sector Angle"].default_value == state.rim_sector_angle
+        state.rim_fade_angle = 0
+        assert master.inputs["Rim Fade Angle"].default_value == 0
+        if cycles_rim is not None:
+            assert cycles_rim.inputs["Rim Fade Angle"].default_value == 0
+        state.rim_width = 1
+        state.rim_strength = 1
+        state.rim_fade_angle = math.radians(30)
+        state.rim_sector_angle = math.radians(30)
+        assert master.inputs["Rim Sector Angle"].default_value == state.rim_sector_angle
+        if cycles_rim is not None:
+            assert cycles_rim.inputs["Rim Sector Angle"].default_value == state.rim_sector_angle
 
         normals = importlib.import_module(f"{ADDON_MODULE_NAME}.normals")
         # Smooth shading must not alter the polygon-normal geometric reference.
@@ -289,28 +318,54 @@ def main() -> None:
                               if n.get("pribambase_role") == "world-normal")
         normal_map = next(n for n in material.node_tree.nodes
                           if n.get("pribambase_role") == "world-normal-map")
-        assert normal_texture.image == painted
+        packed_normal = normal_texture.image
+        assert packed_normal == normals.material_texture(scene) and packed_normal != painted
+        assert packed_normal.alpha_mode == 'CHANNEL_PACKED'
+        assert master.inputs["Rim Mask"].links[0].from_socket == normal_texture.outputs["Alpha"]
+        rgba = np.asarray(packed_normal.pixels[:]).reshape(canvas.height, canvas.width, 4)
+        assert np.allclose(rgba[..., :3], np.asarray(painted_pixels).reshape(rgba.shape)[..., :3])
+        silhouette = np.asarray(reference_pixels).reshape(rgba.shape)[..., 3] > .5
+        neighbors = np.pad(silhouette, 1)
+        interior = (neighbors[2:, 1:-1] & neighbors[:-2, 1:-1]
+                    & neighbors[1:-1, 2:] & neighbors[1:-1, :-2])
+        assert np.array_equal(rgba[..., 3], silhouette & ~interior)
+        state.rim_width = 2
+        wider = np.asarray(packed_normal.pixels[:]).reshape(rgba.shape)[..., 3]
+        assert wider.sum() > rgba[..., 3].sum()
+        state.rim_width = 1
+        expanded = projection.Layout(canvas.min_x, canvas.min_y, canvas.max_x + 2, canvas.max_y + 2)
+        projection.set_state_layout(scene, expanded)
+        projection.update_project_material(scene)
+        assert tuple(normal_texture.image.size) == (expanded.width, expanded.height)
+        projection.set_state_layout(scene, canvas)
+        projection.update_project_material(scene)
+        assert tuple(normal_texture.image.size) == (canvas.width, canvas.height)
         assert normal_texture.interpolation == "Closest" and normal_map.space == "WORLD"
         assert normal_map.inputs['Strength'].default_value == 1.0
         assert not any("preview" in str(n.get("pribambase_role"))
                        for n in material.node_tree.nodes)
         state.apply_world_normal = False
         assert normal_map.inputs['Strength'].default_value == 0.0
+        assert normal_texture.image == packed_normal
         state.apply_world_normal = True
+        state.rim_enabled = False
+        assert master.inputs["Rim Strength"].default_value == 0
+        assert normal_texture.image == painted
+        state.rim_enabled = True
 
         # Per-frame binding never displays the preceding frame's painted map.
         scene.frame_set(2)
         assert normals.painted_image(scene) is None
         assert normals.material_image(scene) is None
         normals.generate_default(scene)
-        assert normal_texture.image == normals.default_image(scene)
+        assert normal_texture.image == normals.material_texture(scene)
         normals.generate_default(scene, 1, force=True)
         assert scene.frame_current == 2, "Off-screen reference bake changed the active frame"
-        assert normal_texture.image == normals.default_image(scene)
+        assert normal_texture.image == normals.material_texture(scene)
         assert tuple(p.use_smooth for p in cube.data.polygons) == smoothing_flags
         scene.frame_set(1)
         projection.update_project_material(scene)
-        assert normal_texture.image == painted
+        assert normal_texture.image == packed_normal
         try:
             normals.generate_default(scene, scene.frame_end+1)
         except RuntimeError:

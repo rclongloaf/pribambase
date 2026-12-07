@@ -13,12 +13,15 @@ import numpy as np
 from . import projection, util
 from .addon import addon
 from .messaging import encode
+from .rim_mask import inner_band
 
 SCHEMA = 1
 REFERENCE_MODES = ("FLAT", "SMOOTH")
 BAKE_MATERIAL_NAME = "PB_GeometryNormalBake_v3"
 _generating = False
 _dirty: set[tuple[int, int]] = set()
+_rim_coverage = {}
+_material_bindings = {}
 
 
 def is_generating() -> bool:
@@ -53,6 +56,86 @@ def material_image(scene):
     return painted_image(scene) or default_image(scene)
 
 
+def _projected_coverage(scene, layout):
+    """Rasterize texel centers when a current geometry-normal bake is unavailable."""
+    coverage = np.zeros((layout.height, layout.width), dtype=bool)
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    density = projection.pixels_per_unit(scene)
+    for obj in projection.projection_objects(scene):
+        evaluated = obj.evaluated_get(depsgraph)
+        mesh = evaluated.to_mesh()
+        try:
+            mesh.calc_loop_triangles()
+            vertices = np.asarray([
+                projection.project_world_point(evaluated.matrix_world @ vertex.co, density)
+                for vertex in mesh.vertices
+            ]).reshape(-1, 2) - (layout.min_x, layout.min_y)
+            for triangle in mesh.loop_triangles:
+                a, b, c = vertices[list(triangle.vertices)]
+                p, q = b - a, c - a
+                area = p[0] * q[1] - p[1] * q[0]
+                if abs(area) < 1e-10:
+                    continue
+                x0, y0 = np.maximum(0, np.ceil(np.minimum(np.minimum(a, b), c) - .5)).astype(int)
+                x1, y1 = np.minimum(
+                    (layout.width - 1, layout.height - 1),
+                    np.floor(np.maximum(np.maximum(a, b), c) - .5),
+                ).astype(int)
+                if x0 > x1 or y0 > y1:
+                    continue
+                x = np.arange(x0, x1 + 1)[None, :] + .5 - a[0]
+                y = np.arange(y0, y1 + 1)[:, None] + .5 - a[1]
+                u = (x * q[1] - y * q[0]) / area
+                v = (p[0] * y - p[1] * x) / area
+                coverage[y0:y1 + 1, x0:x1 + 1] |= (u >= 0) & (v >= 0) & (u + v <= 1)
+        finally:
+            evaluated.to_mesh_clear()
+    return coverage
+
+
+def material_texture(scene):
+    """Pack live World Normal RGB and the geometry-only rim band into one image."""
+    state = scene.sb_state
+    source = material_image(scene)
+    layout = projection.state_layout(scene)
+    if not state.rim_enabled or layout is None:
+        return source
+    key = (scene.as_pointer(), scene.frame_current)
+    projection_key = (layout, projection.pixels_per_unit(scene))
+    image = ensure_image(scene, "material", scene.frame_current, layout.width, layout.height)
+    if image.alpha_mode != 'CHANNEL_PACKED':
+        image.alpha_mode = 'CHANNEL_PACKED'
+    binding = (image, source, projection_key, state.rim_width)
+    if _material_bindings.get(key) == binding:
+        return image
+
+    shape = (layout.height, layout.width, 4)
+    pixels = np.empty(shape, dtype=np.float32)
+    if source is not None and tuple(source.size) == (layout.width, layout.height):
+        source.pixels.foreach_get(pixels.ravel())
+    else:
+        pixels[..., :3] = (.5, .5, 1)
+    cached = _rim_coverage.get(key)
+    if cached is not None and cached[0] == projection_key:
+        coverage = cached[1]
+    else:
+        reference = default_image(scene)
+        if (cached is None and reference is not None and key not in _dirty
+                and tuple(reference.size) == (layout.width, layout.height)):
+            reference_pixels = np.empty(shape, dtype=np.float32)
+            reference.pixels.foreach_get(reference_pixels.ravel())
+            coverage = reference_pixels[..., 3] > .5
+        else:
+            coverage = _projected_coverage(scene, layout)
+        _rim_coverage[key] = (projection_key, coverage)
+    pixels[..., 3] = inner_band(coverage, state.rim_width)
+    image.pixels.foreach_set(pixels.ravel())
+    image.update()
+    _pack_image(image)
+    _material_bindings[key] = binding
+    return image
+
+
 def _pack_image(image):
     try:
         image.pack()
@@ -73,7 +156,8 @@ def ensure_image(scene, role, frame, width, height):
         image["pribambase_normal_asset"] = _asset(scene)
         image["pribambase_normal_frame"] = frame
         image.use_fake_user = True
-    image.colorspace_settings.name = 'Non-Color'
+    if image.colorspace_settings.name != 'Non-Color':
+        image.colorspace_settings.name = 'Non-Color'
     return image
 
 
@@ -98,11 +182,17 @@ def migrate_scene(scene):
 
 def mark_geometry_dirty(scene, *, all_frames=False):
     frames = range(scene.frame_start, scene.frame_end + 1) if all_frames else (scene.frame_current,)
-    _dirty.update((scene.as_pointer(), frame) for frame in frames)
+    for frame in frames:
+        key = (scene.as_pointer(), frame)
+        _dirty.add(key)
+        _rim_coverage.pop(key, None)
+        _material_bindings.pop(key, None)
 
 
 def reset_runtime():
     _dirty.clear()
+    _rim_coverage.clear()
+    _material_bindings.clear()
 
 
 def resize_images(scene, old_layout, new_layout):
@@ -276,6 +366,8 @@ def generate_default(scene, frame=None, *, send=False, force=False):
             if scene.frame_current != original_frame:
                 scene.frame_set(original_frame)
         _dirty.discard(key)
+        _rim_coverage.pop(key, None)
+        _material_bindings.pop(key, None)
         projection.update_project_material(scene)
     if send:
         send_default(scene, target)
@@ -321,6 +413,7 @@ def receive_painted(scene, width, height, frame, data):
     image.pixels.foreach_set(pixels.ravel())
     image.update()
     _pack_image(image)
+    _material_bindings.pop((scene.as_pointer(), frame), None)
     projection.update_project_material(scene)
     return image
 

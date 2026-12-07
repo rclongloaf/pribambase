@@ -259,6 +259,9 @@ def unregister():
     if sb_on_save_post in bpy.app.handlers.save_post:
         bpy.app.handlers.save_post.remove(sb_on_save_post)
 
+    if sb_on_render_pre in bpy.app.handlers.render_pre:
+        bpy.app.handlers.render_pre.remove(sb_on_render_pre)
+
     workspace.reset_runtime()
 
     del bpy.types.Scene.sb_state
@@ -306,6 +309,15 @@ def start():
 
     if sb_on_save_post not in bpy.app.handlers.save_post:
         bpy.app.handlers.save_post.append(sb_on_save_post)
+
+    if sb_on_render_pre not in bpy.app.handlers.render_pre:
+        bpy.app.handlers.render_pre.append(sb_on_render_pre)
+
+
+@persistent
+def sb_on_render_pre(scene):
+    if not workspace.is_rendering():
+        projection.update_project_material(scene)
 
 
 @persistent

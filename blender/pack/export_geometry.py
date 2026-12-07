@@ -6,8 +6,12 @@ from pathlib import Path
 import sys
 
 import bpy
+import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from rim_mask import inner_band
 
 
 PIXELS_PER_METER = 32.0
@@ -64,6 +68,10 @@ def bake_normal_reference(mesh, asset, path, fallback, projected_origin):
                     pixels[at + channel] = round(255 * (min(1, max(-1, component)) + 1) / 2)
                 pixels[at + 3] = 255
     path.write_bytes(pixels)
+    if asset['rimEnabled']:
+        coverage = np.frombuffer(pixels, dtype=np.uint8).reshape(height, width, 4)[..., 3] != 0
+        mask = inner_band(coverage, asset['rimWidth']).astype(np.uint8) * 255
+        path.with_suffix('.rim').write_bytes(mask.tobytes())
 
 
 def project_position(position, density):
@@ -187,6 +195,8 @@ def bake_asset(asset, output, normal_root, normal_fallback):
         offset_m = {axis: round(value * meters_per_unit, 8) or 0
                     for axis, value in zip("xyz", (-dx, dz, -dy))}
         pose = {"shift": shift, "normalReference": str(normal_path)}
+        if asset["rimEnabled"]:
+            pose["rimMask"] = str(normal_path.with_suffix(".rim"))
         if mesh_slot is not None:
             pose["meshSlot"] = mesh_slot
         if any(offset_m.values()):

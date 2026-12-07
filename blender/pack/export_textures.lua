@@ -95,46 +95,15 @@ local function recenter(image,dx,dy)
   return shifted
 end
 
-local function linear(s)
-  s=s/255
-  return s<=0.04045 and s/12.92 or ((s+0.055)/1.055)^2.4
-end
-
-local function srgb(n)
-  local s=n<=0.0031308 and n*12.92 or 1.055*n^(1/2.4)-0.055
-  return math.max(0,math.min(255,math.floor(s*255+.5)))
-end
-
-local function emissionMap(base,orme)
-  local result=Image(base.width,base.height,ColorMode.RGB)
-  for y=0,base.height-1 do
-    for x=0,base.width-1 do
-      local p=base:getPixel(x,y)
-      local power=pixel.rgbaA(orme:getPixel(x,y))/255
-      result:drawPixel(x,y,rgba(srgb(linear(pixel.rgbaR(p))*power),
-        srgb(linear(pixel.rgbaG(p))*power),srgb(linear(pixel.rgbaB(p))*power),255))
-    end
-  end
-  return result
-end
-
-local function ormMap(orme)
-  local result=Image(orme.width,orme.height,ColorMode.RGB)
-  for it in result:pixels() do
-    local p=orme:getPixel(it.x,it.y)
-    it(rgba(pixel.rgbaR(p),pixel.rgbaG(p),pixel.rgbaB(p),255))
-  end
-  return result
-end
-
-local function normalMap(normal)
+local function normalMap(normal,rim)
   local result=Image(normal.spec)
   for it in result:pixels() do
     local p=normal:getPixel(it.x,it.y)
+    local mask=rim and rim:byte(it.y*normal.width+it.x+1) or 0
     if pixel.rgbaA(p)>0 then
-      it(rgba(pixel.rgbaR(p),pixel.rgbaG(p),pixel.rgbaB(p),255))
+      it(rgba(pixel.rgbaR(p),pixel.rgbaG(p),pixel.rgbaB(p),mask))
     else
-      it(rgba(128,128,255,255))
+      it(rgba(128,128,255,mask))
     end
   end
   return result
@@ -166,6 +135,7 @@ local function export_asset(job)
   end
   local blank=Image(sprite.spec)
   local references={}
+  local rimMasks={}
 
   local channels,durations={},{}
   local function record(name,stem,image,index)
@@ -216,11 +186,14 @@ local function export_asset(job)
     local restColor=recenter(base,-dx,dy)
     local restOrme=recenter(orme,-dx,dy)
     record("baseColor","base_color",restColor,i)
-    record("orm","orm",ormMap(restOrme),i)
-    record("worldNormal","world_normal",normalMap(recenter(normal,-dx,dy)),i)
-    if asset.emissionStrength>0 then
-      record("emission","emission",emissionMap(restColor,restOrme),i)
+    record("orm","orme",restOrme,i)
+    local rim=pose.rimMask and rimMasks[pose.rimMask] or nil
+    if pose.rimMask and not rim then
+      rim=read(pose.rimMask)
+      assert(#rim==sprite.width*sprite.height,"Invalid rim mask size")
+      rimMasks[pose.rimMask]=rim
     end
+    record("worldNormal","world_normal",normalMap(recenter(normal,-dx,dy),rim),i)
     if job.packets then
       local width,height=sprite.width,sprite.height
       local prefix=relative(job.packets,asset.id.."."..i)

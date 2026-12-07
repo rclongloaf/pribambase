@@ -179,6 +179,19 @@ class SB_PT_panel_link(bpy.types.Panel):
         surface.label(text="Flat + Smooth references: " + ("ready" if reference else "not generated"))
         surface.label(text="Aseprite texture: " + (painted.name if painted else "waiting for sync"))
         surface.prop(state, "apply_world_normal")
+        rim = surface.row(align=True)
+        rim.prop(state, "rim_enabled")
+        width = rim.row(align=True)
+        width.enabled = state.rim_enabled
+        width.prop(state, "rim_width")
+        controls = surface.column(align=True)
+        controls.enabled = state.rim_enabled
+        controls.prop(state, "rim_strength")
+        controls.prop(state, "rim_fade_angle")
+        controls.prop(state, "rim_sector_angle")
+        if (state.rim_enabled and context.scene.render.engine == 'BLENDER_EEVEE'
+                and not projection.toon.EEVEE_SUPPORTED):
+            surface.label(text="Rim Lighting requires Cycles in this Blender version", icon='INFO')
         surface.operator("pribambase.normal_generate", text="Generate + Send Both References", icon='FILE_REFRESH')
 
         if addon.server_up:

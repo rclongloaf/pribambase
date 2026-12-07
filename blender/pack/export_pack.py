@@ -15,7 +15,7 @@ import tempfile
 
 PACK = Path(__file__).resolve().parent
 ASSET_ID = r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*"
-TEXTURE_FILENAME = re.compile(r"(?:base_color|emission|orm|world_normal)_(?:00|atlas_[0-9]{2,})\.png")
+TEXTURE_FILENAME = re.compile(r"(?:base_color|emission|orme?|world_normal)_(?:00|atlas_[0-9]{2,})\.png")
 
 
 def read(path):
@@ -62,7 +62,8 @@ def read_pair(project, ident):
         "height": int(canvas["height"]),
         "left": int(canvas["min_x"]),
         "bottom": int(canvas["min_y"]),
-        "emissionStrength": float(projection["emission_strength"]),
+        "rimEnabled": bool(projection.get("rim_enabled", True)),
+        "rimWidth": min(64, max(1, int(projection.get("rim_width", 1)))),
     }
     for source, key in [("blender", "blend"), ("aseprite", "sprite")]:
         file = (folder / pair["sources"][source]).resolve(strict=True)

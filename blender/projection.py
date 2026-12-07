@@ -10,7 +10,10 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
-from . import toon
+from . import rim_lighting, toon
+from .rim_mask import (
+    DEFAULT_FADE_ANGLE, DEFAULT_SECTOR_ANGLE, FADE_ANGLE_SOCKET, MIN_SECTOR_ANGLE, SECTOR_ANGLE_SOCKET,
+)
 
 
 PROFILE_NAME = "global_iso_v1"
@@ -20,9 +23,9 @@ PROJECTION_ELEVATION = math.radians(30.0)
 CAMERA_ROTATION_X = math.radians(60.0)
 CAMERA_DISTANCE = 20.0
 PROJECTION_GROUP_NAME = "PB_GlobalProjection_v1"
-MASTER_GROUP_NAME = "PB_MasterShader_v5_EEVEE" if toon.EEVEE_SUPPORTED else "PB_MasterShader_v5"
-MASTER_GROUP_SCHEMA = 5
-PROJECT_MATERIAL_SCHEMA = 10
+MASTER_GROUP_NAME = "PB_MasterShader_v8_EEVEE" if toon.EEVEE_SUPPORTED else "PB_MasterShader_v8"
+MASTER_GROUP_SCHEMA = 8
+PROJECT_MATERIAL_SCHEMA = 13
 PIXEL_FILTER_SIZE = 0.01
 
 _scanning = False
@@ -314,6 +317,21 @@ def ensure_master_group() -> bpy.types.ShaderNodeTree:
     toon_steps.max_value = toon.MAX_STEPS
     toon_steps.description = "Angular diffuse bands over 90 degrees. Set 0 for smooth lighting."
     _new_group_socket(tree, "Surface Normal", 'INPUT', 'NodeSocketVector')
+    _new_group_socket(tree, rim_lighting.MASK_SOCKET, 'INPUT', 'NodeSocketFloat')
+    _new_group_socket(tree, rim_lighting.STRENGTH_SOCKET, 'INPUT', 'NodeSocketFloat')
+    fade = _new_group_socket(tree, FADE_ANGLE_SOCKET, 'INPUT', 'NodeSocketFloat')
+    fade.default_value = DEFAULT_FADE_ANGLE
+    fade.min_value = 0
+    fade.max_value = math.pi / 2
+    fade.subtype = 'ANGLE'
+    sector = _new_group_socket(tree, SECTOR_ANGLE_SOCKET, 'INPUT', 'NodeSocketFloat')
+    sector.default_value = DEFAULT_SECTOR_ANGLE
+    sector.min_value = MIN_SECTOR_ANGLE
+    sector.max_value = math.pi / 2
+    sector.subtype = 'ANGLE'
+    rim_color = _new_group_socket(tree, rim_lighting.CYCLES_COLOR_SOCKET, 'INPUT', 'NodeSocketColor')
+    rim_color.default_value = (0, 0, 0, 1)
+    rim_color.hide_value = True
     _new_group_socket(tree, "EEVEE Shader", 'OUTPUT', 'NodeSocketShader')
     _new_group_socket(tree, "Cycles Shader", 'OUTPUT', 'NodeSocketShader')
 
@@ -471,7 +489,16 @@ def ensure_master_group() -> bpy.types.ShaderNodeTree:
     cycles_surface = toon.cycles_surface(
         tree, group_input.outputs, cycles_pbr.outputs['BSDF'], emission_multiply.outputs[0],
     )
-    links.new(cycles_surface, group_output.inputs['Cycles Shader'])
+    rim_emission = nodes.new('ShaderNodeEmission')
+    rim_emission.label = "Rim Lighting"
+    rim_emission.location = (1080, -1350)
+    links.new(group_input.outputs[rim_lighting.CYCLES_COLOR_SOCKET], rim_emission.inputs['Color'])
+    links.new(group_input.outputs[rim_lighting.STRENGTH_SOCKET], rim_emission.inputs['Strength'])
+    cycles_with_rim = nodes.new('ShaderNodeAddShader')
+    cycles_with_rim.location = (1290, -1100)
+    links.new(cycles_surface, cycles_with_rim.inputs[0])
+    links.new(rim_emission.outputs[0], cycles_with_rim.inputs[1])
+    links.new(cycles_with_rim.outputs[0], group_output.inputs['Cycles Shader'])
 
     tree["pribambase_material_schema"] = MASTER_GROUP_SCHEMA
     tree["pribambase_ao_mode"] = "light-weighted-eevee"
@@ -555,7 +582,10 @@ def ensure_project_material(
 
     material.use_nodes = True
     nodes = material.node_tree.nodes
+    old_rim = next((node.node_tree for node in nodes
+                    if node.get("pribambase_role") == "cycles-rim"), None)
     nodes.clear()
+    rim_lighting.discard_lights_tree(old_rim)
     eevee_output = nodes.new('ShaderNodeOutputMaterial')
     eevee_output.target = 'EEVEE'
     eevee_output.location = (520, 100)
@@ -570,6 +600,11 @@ def ensure_project_material(
     master["pribambase_role"] = "master"
     master.inputs['Emission Strength'].default_value = state.emission_strength
     master.inputs[toon.STEPS_SOCKET].default_value = state.toon_steps
+    master.inputs[FADE_ANGLE_SOCKET].default_value = state.rim_fade_angle
+    master.inputs[SECTOR_ANGLE_SOCKET].default_value = state.rim_sector_angle
+    master.inputs[rim_lighting.STRENGTH_SOCKET].default_value = (
+        state.rim_strength if state.rim_enabled else 0
+    )
     texture = nodes.new('ShaderNodeTexImage')
     texture.image = image
     texture.interpolation = 'Closest'
@@ -603,7 +638,7 @@ def ensure_project_material(
     from . import normals
 
     current_normal = normals.material_image(scene)
-    normal_texture.image = current_normal
+    normal_texture.image = normals.material_texture(scene)
     normal_map.inputs['Strength'].default_value = (
         1.0 if current_normal is not None and state.apply_world_normal else 0.0
     )
@@ -620,12 +655,15 @@ def ensure_project_material(
     links.new(packed.outputs['Alpha'], master.inputs['Emission Mask'])
     links.new(normal_texture.outputs['Color'], normal_map.inputs['Color'])
     links.new(normal_map.outputs['Normal'], master.inputs['Surface Normal'])
+    links.new(normal_texture.outputs['Alpha'], master.inputs[rim_lighting.MASK_SOCKET])
+    if layout := state_layout(scene):
+        rim_lighting.sync_cycles_lights(scene, material.node_tree, master,
+                                        normal_map.outputs['Normal'], normal_texture.outputs['Alpha'])
     links.new(master.outputs['EEVEE Shader'], eevee_output.inputs['Surface'])
     links.new(master.outputs['Cycles Shader'], cycles_output.inputs['Surface'])
     material["pribambase_project_material"] = True
     material["pribambase_profile"] = PROFILE_NAME
     material["pribambase_material_schema"] = PROJECT_MATERIAL_SCHEMA
-    layout = state_layout(scene)
     if layout is not None:
         update_material_layout(material, layout)
     return material
@@ -677,26 +715,36 @@ def update_project_material(scene: bpy.types.Scene) -> None:
         update_material_layout(material, layout)
     if not material.use_nodes:
         return
-    for node in material.node_tree.nodes:
-        role = node.get("pribambase_role")
-        if role == "master":
-            node.inputs['Emission Strength'].default_value = scene.sb_state.emission_strength
-            node.inputs[toon.STEPS_SOCKET].default_value = scene.sb_state.toon_steps
-        elif role == "albedo":
-            node.image = scene.sb_state.projection_image
-        elif role == "orme":
-            node.image = scene.sb_state.material_image
-        elif role == "world-normal":
-            from . import normals
+    from . import normals
 
-            node.image = normals.material_image(scene)
-        elif role == "world-normal-map":
-            from . import normals
-
-            node.inputs['Strength'].default_value = (
-                1.0 if normals.material_image(scene) is not None
-                and scene.sb_state.apply_world_normal else 0.0
-            )
+    state = scene.sb_state
+    nodes = {node.get("pribambase_role"): node for node in material.node_tree.nodes}
+    master = nodes.get("master")
+    if master is None or master.inputs.get(rim_lighting.STRENGTH_SOCKET) is None:
+        return
+    master.inputs['Emission Strength'].default_value = state.emission_strength
+    master.inputs[toon.STEPS_SOCKET].default_value = state.toon_steps
+    master.inputs[FADE_ANGLE_SOCKET].default_value = state.rim_fade_angle
+    master.inputs[SECTOR_ANGLE_SOCKET].default_value = state.rim_sector_angle
+    master.inputs[rim_lighting.STRENGTH_SOCKET].default_value = (
+        state.rim_strength if state.rim_enabled and layout is not None else 0
+    )
+    if texture := nodes.get("albedo"):
+        texture.image = state.projection_image
+    if packed := nodes.get("orme"):
+        packed.image = state.material_image
+    normal_texture = nodes.get("world-normal")
+    normal_map = nodes.get("world-normal-map")
+    if normal_texture is not None and normal_map is not None:
+        texture = normals.material_texture(scene)
+        if normal_texture.image != texture:
+            normal_texture.image = texture
+        normal_map.inputs['Strength'].default_value = (
+            1.0 if state.apply_world_normal and normals.material_image(scene) is not None else 0.0
+        )
+        if layout is not None:
+            rim_lighting.sync_cycles_lights(scene, material.node_tree, master,
+                                            normal_map.outputs['Normal'], normal_texture.outputs['Alpha'])
 
 
 @contextmanager
@@ -708,6 +756,8 @@ def guide_material_context(scene: bpy.types.Scene):
 def apply_pixel_perfect_render_settings(scene: bpy.types.Scene) -> None:
     """Disable render-side smoothing that creates sub-pixel guide colors."""
     scene.render.filter_size = PIXEL_FILTER_SIZE
+    scene.cycles.pixel_filter_type = 'BLACKMAN_HARRIS'
+    scene.cycles.filter_width = PIXEL_FILTER_SIZE
 
 
 def apply_projection_camera(scene: bpy.types.Scene, camera_object: bpy.types.Object) -> None:
@@ -786,6 +836,8 @@ def projection_render_context(scene: bpy.types.Scene):
         scene.render.pixel_aspect_y,
         scene.render.film_transparent,
         scene.render.filter_size,
+        scene.cycles.pixel_filter_type,
+        scene.cycles.filter_width,
     )
     try:
         apply_projection_camera(scene, camera)
@@ -815,5 +867,7 @@ def projection_render_context(scene: bpy.types.Scene):
             scene.render.pixel_aspect_y,
             scene.render.film_transparent,
             scene.render.filter_size,
+            scene.cycles.pixel_filter_type,
+            scene.cycles.filter_width,
         ) = render_values
         bpy.context.view_layer.update()
