@@ -100,6 +100,7 @@ def workspace_manifest(scene: bpy.types.Scene, manifest_path: Path) -> dict[str,
             "material_image": state.material_image.name if state.material_image is not None else "",
             "emission_strength": state.emission_strength,
             "toon_steps": state.toon_steps,
+            "shadow_color": list(state.shadow_color),
             "rim_enabled": state.rim_enabled,
             "rim_width": state.rim_width,
             "rim_strength": state.rim_strength,
@@ -122,7 +123,7 @@ def workspace_manifest(scene: bpy.types.Scene, manifest_path: Path) -> dict[str,
             "source": "aseprite",
             "space": "world",
             "references": ["polygon_geometry", "smooth_geometry"],
-            "untouched_pixels": "polygon_geometry",
+            "untouched_pixels": "smooth_geometry",
             "apply_world_normal": state.apply_world_normal,
         }
     return manifest
@@ -154,6 +155,8 @@ def load_manifest(scene: bpy.types.Scene, manifest_path: Path) -> None:
     animation = manifest.get("animation", {})
     sync = manifest.get("sync", {})
     projection_data = manifest.get("projection", {})
+    if projection_data:
+        projection.configure_renderer(scene)
     normal_data = manifest.get("normals", manifest.get("surface_detail", {}))
     sprite_value = str(sources.get("aseprite", ""))
     sprite_path = Path(sprite_value)
@@ -189,6 +192,8 @@ def load_manifest(scene: bpy.types.Scene, manifest_path: Path) -> None:
         state.material_image = bpy.data.images.get(material_image_name)
         state.emission_strength = float(projection_data.get("emission_strength", 2.0))
         state.toon_steps = int(projection_data.get("toon_steps", state.toon_steps))
+        if (shadow_color := projection.saved_shadow_color(projection_data)) is not None:
+            state.shadow_color = shadow_color
         state.rim_width = int(projection_data.get("rim_width", state.rim_width))
         state.rim_strength = float(projection_data.get("rim_strength", state.rim_strength))
         if "rim_fade_angle" in projection_data:
@@ -391,13 +396,13 @@ def send_projection(scene: bpy.types.Scene, frame: int | None = None) -> None:
     _rendering = True
     image = None
     try:
+        projection.configure_renderer(scene)
         ensure_projection_layout(scene)
         from . import normals
 
         normals.generate_default(scene, send=True)
-        with projection.guide_material_context(scene):
-            with projection.projection_render_context(scene):
-                image = get_render_image()
+        with projection.projection_render_context(scene):
+            image = get_render_image()
         addon.server.send(_projection_message(scene, image, target_frame))
         _dirty_frames.discard(target_frame)
         _last_projection_frame = target_frame
@@ -513,13 +518,7 @@ def on_depsgraph_update(scene: bpy.types.Scene, depsgraph) -> None:
         from . import normals
 
         normals.mark_geometry_dirty(scene, all_frames=True)
-    if scene.sb_state.rim_enabled and scene.sb_state.projection_material is not None and (
-        bounds_changed or any(
-            isinstance(item, (bpy.types.Light, bpy.types.Collection))
-            or isinstance(item, bpy.types.Object) and item.type == 'LIGHT'
-            for item in updated
-        )
-    ):
+    if bounds_changed and scene.sb_state.rim_enabled and scene.sb_state.projection_material is not None:
         if not bpy.app.timers.is_registered(_rim_material_timer):
             bpy.app.timers.register(_rim_material_timer, first_interval=0.05)
     # The scene camera is only a viewing aid. Guides always use the canonical
@@ -611,6 +610,7 @@ def render_dirty_frames(scene: bpy.types.Scene) -> int:
         raise RuntimeError("Aseprite is not connected")
     if _batch_frames:
         return len(_batch_frames)
+    projection.configure_renderer(scene)
     _batch_frames.extend(dirty_frames())
     if not _batch_frames:
         return 0
@@ -623,7 +623,10 @@ def render_dirty_frames(scene: bpy.types.Scene) -> int:
 
 def on_save(scene: bpy.types.Scene) -> None:
     if scene.sb_state.auto_render_on_save and addon.connected and _dirty_frames:
-        render_dirty_frames(scene)
+        try:
+            render_dirty_frames(scene)
+        except RuntimeError as error:
+            print(f"Pribambase: {error}")
     try:
         if resolved_sprite_path(scene):
             write_manifest(scene)
@@ -783,7 +786,11 @@ class SB_OT_projection_dirty(bpy.types.Operator):
         return addon.connected and bool(_dirty_frames) and not is_rendering()
 
     def execute(self, context):
-        count = render_dirty_frames(context.scene)
+        try:
+            count = render_dirty_frames(context.scene)
+        except RuntimeError as error:
+            self.report({'ERROR'}, str(error))
+            return {'CANCELLED'}
         self.report({'INFO'}, f"Rendering {count} changed frame(s)")
         return {'FINISHED'}
 
@@ -869,12 +876,13 @@ class SB_OT_projection_setup_material(bpy.types.Operator):
     bl_description = "Create the shared world-projected material and assign it to the collection"
 
     def execute(self, context):
-        _default_projection_collection(context)
-        image = ensure_image_pair(context)
-        if image is None:
-            self.report({'ERROR'}, "Choose a Paint Texture or select an object with an image first")
-            return {'CANCELLED'}
         try:
+            projection.configure_renderer(context.scene)
+            _default_projection_collection(context)
+            image = ensure_image_pair(context)
+            if image is None:
+                self.report({'ERROR'}, "Choose a Paint Texture or select an object with an image first")
+                return {'CANCELLED'}
             ensure_projection_layout(context.scene)
             material = projection.ensure_project_material(context.scene, image)
             count = projection.assign_project_material(context.scene, material)

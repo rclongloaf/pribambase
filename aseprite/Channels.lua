@@ -486,10 +486,13 @@ function Channels.packORME(sprite, frame)
 end
 
 
-function Channels.renderNormal(sprite, frame)
-    local reference = Normals.defaultLayer(sprite)
-    if reference == nil or reference:cel(frame) == nil then return nil end
-    return Normals.render(sprite, frame, not Channels.sendEnabled(sprite, "normal"))
+function Channels.renderNormal(sprite, frame, mode)
+    local reference = Normals.defaultLayer(sprite, mode or "SMOOTH")
+    if mode == nil and (not reference or not reference:cel(frame)) then
+        reference = Normals.defaultLayer(sprite, "FLAT")
+    end
+    if not reference or not reference:cel(frame) then return nil end
+    return Normals.render(sprite, frame, not Channels.sendEnabled(sprite, "normal"), mode)
 end
 
 
@@ -503,11 +506,13 @@ function Channels.activate(sprite, channel, value)
     root.isVisible = true
     local normal = Normals.group(sprite)
     local reference = Normals.defaultLayer(sprite)
-    local editingNormal = channel == "normal"
-    if normal then normal.isVisible = editingNormal end
-    if reference then reference.isVisible = editingNormal end
     local smoothReference = Normals.defaultLayer(sprite, "SMOOTH")
-    if smoothReference then smoothReference.isVisible = false end
+    local frame = app.activeFrame and app.activeFrame.frameNumber or 1
+    local editingNormal = channel == "normal"
+    local editingSmooth = editingNormal and smoothReference ~= nil and smoothReference:cel(frame) ~= nil
+    if normal then normal.isVisible = editingNormal end
+    if reference then reference.isVisible = editingNormal and not editingSmooth end
+    if smoothReference then smoothReference.isVisible = editingSmooth end
     -- Preserve the artist's view choices while switching to/from the data map.
     local rootProperties = properties(root)
     if editingNormal and not rootProperties.normalPreview then

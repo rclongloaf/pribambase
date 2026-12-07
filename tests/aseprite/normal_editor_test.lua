@@ -128,8 +128,8 @@ local ok, message = pcall(function()
     assert(Normals.defaultLayer(sprite,"FLAT").isVisible and not Normals.group(sprite).isVisible)
     assert(Channels.renderNormal(sprite,1).bytes == before)
     callbacks["Paint Normals"]()
-    assert(Normals.group(sprite).isVisible and Normals.defaultLayer(sprite,"FLAT").isVisible)
-    assert(not Normals.defaultLayer(sprite,"SMOOTH").isVisible)
+    assert(Normals.group(sprite).isVisible and Normals.defaultLayer(sprite,"SMOOTH").isVisible)
+    assert(not Normals.defaultLayer(sprite,"FLAT").isVisible)
 
     -- Standard Aseprite foreground input cannot introduce a rear-facing brush on a normal layer.
     local brushBefore = app.fgColor.rgbaPixel
@@ -156,7 +156,7 @@ local ok, message = pcall(function()
     callbacks["Use Smooth"]()
     assert(app.fgColor.rgbaPixel == valid)
     assert(dialog.controls.use_flat.enabled)
-    assert(Channels.renderNormal(sprite,1).bytes == before)
+    assert(Channels.renderNormal(sprite,1).bytes == hidden.bytes)
     local requested
     pribambase_normal_request=function(frame) requested=frame return true end
     callbacks["Rebuild Both References"]()

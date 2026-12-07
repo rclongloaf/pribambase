@@ -26,7 +26,7 @@ import bpy
 
 from .addon import addon
 from .rim_mask import DEFAULT_FADE_ANGLE, DEFAULT_SECTOR_ANGLE, DEFAULT_WIDTH, MAX_WIDTH, MIN_SECTOR_ANGLE
-from .toon import DEFAULT_STEPS, MAX_STEPS
+from .toon import DEFAULT_SHADOW_COLOR, DEFAULT_STEPS, MAX_STEPS
 
 
 def _update_project_material(self, context) -> None:
@@ -35,7 +35,7 @@ def _update_project_material(self, context) -> None:
     projection.update_project_material(context.scene)
 
 
-def _update_world_normal(self, context) -> None:
+def _update_surface(self, context) -> None:
     from . import projection, workspace
 
     projection.update_project_material(context.scene)
@@ -146,11 +146,22 @@ class SB_State(bpy.types.PropertyGroup):
         update=_update_project_material,
     )
 
+    shadow_color: bpy.props.FloatVectorProperty(
+        name="Shadow Color",
+        description="Color multiplier on Base Color in shadow",
+        subtype='COLOR',
+        size=3,
+        default=DEFAULT_SHADOW_COLOR,
+        min=0.0,
+        max=1.0,
+        update=_update_surface,
+    )
+
     rim_enabled: bpy.props.BoolProperty(
         name="Rim Lighting",
         description="Light the projected silhouette from sources behind the object",
         default=True,
-        update=_update_world_normal,
+        update=_update_surface,
     )
 
     rim_width: bpy.props.IntProperty(
@@ -159,7 +170,7 @@ class SB_State(bpy.types.PropertyGroup):
         default=DEFAULT_WIDTH,
         min=1,
         max=MAX_WIDTH,
-        update=_update_world_normal,
+        update=_update_surface,
     )
 
     rim_strength: bpy.props.FloatProperty(
@@ -168,7 +179,7 @@ class SB_State(bpy.types.PropertyGroup):
         default=1.0,
         min=0.0,
         soft_max=4.0,
-        update=_update_world_normal,
+        update=_update_surface,
     )
 
     rim_fade_angle: bpy.props.FloatProperty(
@@ -178,7 +189,7 @@ class SB_State(bpy.types.PropertyGroup):
         default=DEFAULT_FADE_ANGLE,
         min=0.0,
         max=math.pi / 2,
-        update=_update_world_normal,
+        update=_update_surface,
     )
 
     rim_sector_angle: bpy.props.FloatProperty(
@@ -188,7 +199,7 @@ class SB_State(bpy.types.PropertyGroup):
         default=DEFAULT_SECTOR_ANGLE,
         min=MIN_SECTOR_ANGLE,
         max=math.pi / 2,
-        update=_update_world_normal,
+        update=_update_surface,
     )
 
     normal_schema: bpy.props.IntProperty(default=0, options={'HIDDEN'})
@@ -197,7 +208,7 @@ class SB_State(bpy.types.PropertyGroup):
         name="Apply World Normal",
         description="Use the world-space normal texture painted in Aseprite",
         default=True,
-        update=_update_world_normal,
+        update=_update_surface,
     )
 
     projection_padding: bpy.props.IntProperty(

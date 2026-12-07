@@ -53,7 +53,7 @@ def painted_image(scene, frame=None):
 
 
 def material_image(scene):
-    return painted_image(scene) or default_image(scene)
+    return painted_image(scene) or default_image(scene, mode="SMOOTH") or default_image(scene)
 
 
 def _projected_coverage(scene, layout):
@@ -238,7 +238,6 @@ def _normal_bake_context(scene: bpy.types.Scene, material: bpy.types.Material, *
     global _generating
     view_layer = bpy.context.view_layer
     original_override = view_layer.material_override
-    original_engine = scene.render.engine
     original_hide = {obj: obj.hide_render for obj in scene.objects}
     allowed = {obj.as_pointer() for obj in projection.projection_objects(scene)}
     eevee = getattr(scene, "eevee", None)
@@ -261,7 +260,6 @@ def _normal_bake_context(scene: bpy.types.Scene, material: bpy.types.Material, *
             if hasattr(obj, "hide_render") and obj.type not in {'CAMERA', 'LIGHT'}:
                 obj.hide_render = obj.as_pointer() not in allowed
         view_layer.material_override = material
-        scene.render.engine = 'BLENDER_EEVEE'
         if eevee is not None and hasattr(eevee, "taa_render_samples"):
             original_samples = eevee.taa_render_samples
             eevee.taa_render_samples = 1
@@ -269,7 +267,6 @@ def _normal_bake_context(scene: bpy.types.Scene, material: bpy.types.Material, *
     finally:
         if original_samples is not None:
             eevee.taa_render_samples = original_samples
-        scene.render.engine = original_engine
         view_layer.material_override = original_override
         for obj, hidden in original_hide.items():
             obj.hide_render = hidden
@@ -331,6 +328,7 @@ def _normalize_encoded_pixels(pixels: np.ndarray, width: int, height: int) -> np
 
 def generate_default(scene, frame=None, *, send=False, force=False):
     """Bake both flat polygon and smooth references; no artist texture is changed."""
+    projection.configure_renderer(scene)
     target = scene.frame_current if frame is None else frame
     if not scene.frame_start <= target <= scene.frame_end:
         raise RuntimeError(f"Frame {target} is outside the animation range")

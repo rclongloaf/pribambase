@@ -54,7 +54,11 @@ class SB_PT_panel_link(bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
-        state = context.scene.sb_state
+        scene = context.scene
+        state = scene.sb_state
+        if error := projection.renderer_error(scene):
+            layout.label(text=error, icon='ERROR')
+            return
 
         row = layout.row()
         status = "Sync paused"
@@ -120,12 +124,9 @@ class SB_PT_panel_link(bpy.types.Panel):
         projected.prop(state, "material_image")
         projected.prop(state, "emission_strength")
         projected.prop(state, "toon_steps")
-        if (
-            state.toon_steps
-            and context.scene.render.engine == 'BLENDER_EEVEE'
-            and not projection.toon.EEVEE_SUPPORTED
-        ):
-            projected.label(text="Toon Steps requires Cycles in this Blender version", icon='INFO')
+        projected.prop(state, "shadow_color")
+        if scene.render.engine != projection.RENDER_ENGINE:
+            projected.label(text="Create / Repair Material to configure EEVEE", icon='ERROR')
 
         options = projected.row(align=True)
         options.prop(state, "projection_padding")
@@ -189,9 +190,6 @@ class SB_PT_panel_link(bpy.types.Panel):
         controls.prop(state, "rim_strength")
         controls.prop(state, "rim_fade_angle")
         controls.prop(state, "rim_sector_angle")
-        if (state.rim_enabled and context.scene.render.engine == 'BLENDER_EEVEE'
-                and not projection.toon.EEVEE_SUPPORTED):
-            surface.label(text="Rim Lighting requires Cycles in this Blender version", icon='INFO')
         surface.operator("pribambase.normal_generate", text="Generate + Send Both References", icon='FILE_REFRESH')
 
         if addon.server_up:

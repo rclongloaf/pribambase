@@ -1,4 +1,4 @@
--- Artist normal layers over a locked, frame-exact polygon-normal reference.
+-- Artist normal layers over a locked, frame-exact geometry reference.
 local N = {}
 local key = "lampysprites/pribambase"
 local DEFAULT_ROLES = {FLAT="geometry-normal-flat", SMOOTH="geometry-normal-smooth"}
@@ -97,8 +97,9 @@ local function paint(destination, layer, frame, originX, originY)
     end
 end
 
-function N.render(sprite, frame, defaultOnly)
-    local result = N.defaultImage(sprite, frame)
+function N.render(sprite, frame, defaultOnly, mode)
+    local result = N.defaultImage(sprite, frame, mode or "SMOOTH")
+    if result == nil and mode == nil then result = N.defaultImage(sprite, frame, "FLAT") end
     local group = N.group(sprite)
     if result == nil then
         result = Image(sprite.width, sprite.height, ColorMode.RGB)
@@ -123,7 +124,7 @@ function N.inspect(sprite, frame, x, y)
     end
     local flat, smooth = referencePixel("FLAT"), referencePixel("SMOOTH")
     local result = Image(1,1,ColorMode.RGB)
-    result:clear(flat or 0)
+    result:clear(smooth or flat or 0)
     local group = N.group(sprite)
     if group then
         for _,layer in ipairs(group.layers) do paint(result, layer, frame, x, y) end
@@ -134,9 +135,13 @@ end
 function N.showDefault(sprite, selected, mode)
     local group = N.group(sprite)
     if group then group.isVisible = not selected end
+    local smooth = N.defaultLayer(sprite, "SMOOTH")
+    local frame = app.activeFrame and app.activeFrame.frameNumber or 1
+    local editingBasis = smooth and smooth:cel(frame) and "SMOOTH" or "FLAT"
+    local visibleBasis = selected and (mode or "FLAT") or editingBasis
     for _,basis in ipairs({"FLAT", "SMOOTH"}) do
         local reference = N.defaultLayer(sprite, basis)
-        if reference then reference.isVisible = basis == (selected and (mode or "FLAT") or "FLAT") end
+        if reference then reference.isVisible = basis == visibleBasis end
     end
     app.refresh()
 end
@@ -161,7 +166,7 @@ function N.receiveDefault(sprite, frame, image, mode)
                 reference = app.activeLayer
                 reference.name = "Pribambase Geometry Normal (" .. (mode == "SMOOTH" and "Smooth" or "Flat") .. ")"
                 reference.properties(key, {role=DEFAULT_ROLES[mode], schema=1})
-                reference.isVisible = mode == "FLAT" and N.group(sprite) ~= nil and N.group(sprite).isVisible
+                reference.isVisible = false
                 reference.stackIndex = 1
             end
             reference.isEditable = false
@@ -180,6 +185,10 @@ function N.receiveDefault(sprite, frame, image, mode)
     -- External refreshes do not overwrite artist paint or add repeated undo steps.
     cel.image.bytes = image.bytes
     reference.isEditable = false
+    local group = N.group(sprite)
+    if group and group.isVisible and activeSprite == sprite and activeFrame and activeFrame.frameNumber == frame then
+        N.showDefault(sprite, false)
+    end
     return reference
 end
 

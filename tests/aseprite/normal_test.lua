@@ -115,7 +115,8 @@ smooth:clear(pc.rgba(128,0,128,255))
 local smoothLayer = Normals.receiveDefault(sprite,1,smooth,"SMOOTH")
 assert(smoothLayer ~= referenceLayer and smoothLayer.isReference and not smoothLayer.isEditable)
 assert(Normals.defaultImage(sprite,1,"SMOOTH").bytes == smooth.bytes)
-assert(Normals.render(sprite,1).bytes == reference.bytes, "Receiving Smooth changed the artist map")
+assert(Normals.render(sprite,1).bytes == smooth.bytes, "Smooth must become the base for unpainted normals")
+assert(Channels.renderNormal(sprite,1,"FLAT").bytes == reference.bytes)
 
 assert(Normals.defaultImage(sprite,2) == nil, "Reference leaked into a different frame")
 
@@ -124,12 +125,12 @@ ink:clear(pc.rgba(255,128,128,255))
 app.transaction("Paint a normal", function() sprite:newCel(paint,1,ink,Point(1,0)) end)
 local edited = Normals.render(sprite,1)
 assert(pc.rgbaR(edited:getPixel(1,0)) == 255)
-assert(edited:getPixel(0,1) == reference:getPixel(0,1), "Untouched normal lost its geometry")
+assert(edited:getPixel(0,0) == smooth:getPixel(0,0), "Untouched normal must use the smooth reference")
 local sampled = Normals.inspect(sprite,1,1,0)
 assert(Math.angle(Math.decode(sampled.painted), Math.decode(sampled.default)) > 89)
 assert(Normals.inspect(sprite,1,-1,0) == nil)
 Channels.activate(sprite,"normal")
-assert(app.activeLayer == paint and group.isVisible and referenceLayer.isVisible)
+assert(app.activeLayer == paint and group.isVisible and smoothLayer.isVisible and not referenceLayer.isVisible)
 assert(not Channels.group(sprite,"base_color").isVisible)
 local sent = Channels.renderNormal(sprite,1).bytes
 Normals.showDefault(sprite,true)
@@ -141,7 +142,7 @@ assert(Channels.renderNormal(sprite,1).bytes == sent, "Smooth preview changed ou
 assert(Normals.inspect(sprite,1,1,0).smooth == smooth:getPixel(1,0))
 
 Channels.setSendEnabled(sprite,"normal",false)
-assert(Channels.renderNormal(sprite,1).bytes == reference.bytes)
+assert(Channels.renderNormal(sprite,1).bytes == smooth.bytes)
 Channels.setSendEnabled(sprite,"normal",true)
 assert(Channels.renderNormal(sprite,1).bytes == sent)
 

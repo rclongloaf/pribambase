@@ -43,7 +43,6 @@ def main() -> None:
     addon = load_addon_module(project_root)
 
     assert addon.bl_info["name"] == "Pribambase"
-    assert tuple(addon.bl_info["blender"]) <= tuple(bpy.app.version)
 
     registered = False
     preferences_entry = None
@@ -81,6 +80,16 @@ def main() -> None:
         assert not hasattr(state, "detail_preview_mode")
         projection = importlib.import_module(f"{ADDON_MODULE_NAME}.projection")
         scene = bpy.context.scene
+        if projection.renderer_error(scene):
+            try:
+                projection.configure_renderer(scene)
+            except RuntimeError as error:
+                assert "Blender 5.3 or later with EEVEE" in str(error)
+            else:
+                raise AssertionError("An unsupported Blender was allowed to render a project")
+            print(f"Pribambase rejected unsupported EEVEE on Blender {bpy.app.version_string}")
+            return
+        assert tuple(addon.bl_info["blender"]) <= tuple(bpy.app.version)
         density = projection.pixels_per_unit(scene)
         assert density == 32
         assert projection.project_world_point(Vector((1, 0, 0)), density) == (32, 0)
@@ -130,7 +139,15 @@ def main() -> None:
             height=canvas.height,
             alpha=True,
         )
+        scene.render.engine = 'CYCLES'
+        scene.eevee.use_raytracing = True
+        scene.eevee.use_fast_gi = True
+        scene.eevee.use_shadows = False
+        scene.eevee.indirect_light_intensity = 0.75
         material = projection.ensure_project_material(scene, image)
+        assert scene.render.engine == 'BLENDER_EEVEE'
+        assert not scene.eevee.use_raytracing and not scene.eevee.use_fast_gi
+        assert scene.eevee.indirect_light_intensity == 0 and scene.eevee.use_shadows
         assert projection.assign_project_material(scene, material) == 1
         assert material.get("pribambase_project_material")
         assert any(
@@ -150,12 +167,12 @@ def main() -> None:
             if node.get("pribambase_role") == "master"
         )
         master_tree = master.node_tree
-        assert material.get("pribambase_material_schema") == 13
+        assert material.get("pribambase_material_schema") == 15
         assert master_tree.name == projection.MASTER_GROUP_NAME
-        assert master_tree.get("pribambase_material_schema") == 8
+        assert master_tree.get("pribambase_material_schema") == 10
         assert master_tree.get("pribambase_ao_mode") == "light-weighted-eevee"
         assert master.outputs.get("EEVEE Shader") is not None
-        assert master.outputs.get("Cycles Shader") is not None
+        assert tuple(master.inputs["Shadow Color"].default_value) == (0.25, 0.25, 0.25, 1)
         assert master.inputs.get("Ambient Occlusion") is not None
         assert master.inputs.get("Roughness") is not None
         assert master.inputs.get("Metallic") is not None
@@ -184,26 +201,14 @@ def main() -> None:
 
         group_input = next(node for node in master_tree.nodes if node.type == 'GROUP_INPUT')
         eevee_pbr = role("eevee-pbr-lighting")
-        cycles_pbr = role("cycles-pbr")
-        for pbr in (eevee_pbr, cycles_pbr):
+        for socket_name in ('Base Color', 'Roughness', 'Metallic', 'Surface Normal'):
+            target = 'Normal' if socket_name == 'Surface Normal' else socket_name
             assert any(
-                link.from_node == group_input and link.from_socket.name == "Base Color"
-                for link in pbr.inputs['Base Color'].links
-            ), "Base Color must enter the PBR shader without AO pre-multiplication"
-            assert any(
-                link.from_node == group_input and link.from_socket.name == "Roughness"
-                for link in pbr.inputs['Roughness'].links
-            )
-            assert any(
-                link.from_node == group_input and link.from_socket.name == "Metallic"
-                for link in pbr.inputs['Metallic'].links
-            )
-            assert any(
-                link.from_node == group_input and link.from_socket.name == "Surface Normal"
-                for link in pbr.inputs['Normal'].links
+                link.from_node == group_input and link.from_socket.name == socket_name
+                for link in eevee_pbr.inputs[target].links
             )
         assert not any(
-            link.to_node in {eevee_pbr, cycles_pbr}
+            link.to_node == eevee_pbr
             for link in group_input.outputs['Ambient Occlusion'].links
         ), "AO must not modify Base Color or another Principled input"
         assert any(
@@ -221,10 +226,7 @@ def main() -> None:
         assert linked_from(role("ao-smooth-metal").inputs[1], "ao-inverse-roughness")
         assert linked_from(role("ao-material-weight").inputs[1], "ao-smooth-metal")
         assert linked_from(role("ao-by-material").inputs[1], "ao-material-weight")
-        eevee_color = (
-            "eevee-toon-reflections" if projection.toon.EEVEE_SUPPORTED else "eevee-lighting-color"
-        )
-        assert linked_from(role("ao-lit-color").inputs[1], eevee_color)
+        assert linked_from(role("ao-lit-color").inputs[1], "eevee-reflections")
         assert linked_from(role("eevee-final-color").inputs[2], "emission-color")
         assert linked_from(role("eevee-output").inputs['Color'], "eevee-final-color")
         output_targets = {
@@ -232,14 +234,13 @@ def main() -> None:
             for node in material.node_tree.nodes
             if node.type == 'OUTPUT_MATERIAL'
         }
-        assert output_targets == {
-            "eevee-material-output": "EEVEE",
-            "cycles-material-output": "CYCLES",
-        }
+        assert output_targets == {"eevee-material-output": "EEVEE"}
         state.emission_strength = 3.5
         assert master.inputs["Emission Strength"].default_value == 3.5
         state.toon_steps = 8
         assert master.inputs["Toon Steps"].default_value == 8
+        state.shadow_color = (0.125, 0.25, 0.5)
+        assert tuple(master.inputs["Shadow Color"].default_value) == (0.125, 0.25, 0.5, 1)
         state.rim_width = 2
         state.rim_strength = 0.75
         state.rim_fade_angle = math.radians(45)
@@ -247,9 +248,12 @@ def main() -> None:
 
         # Existing project materials are rebuilt in-place and keep their
         # scene-level controls when the add-on is reloaded.
-        material["pribambase_material_schema"] = 12
+        del state["shadow_color"]
+        state["shadow_fill_strength"] = 0.5
+        state["shadow_fill_color"] = (0.25, 0.5, 1)
+        material["pribambase_material_schema"] = 14
         projection.update_project_material(scene)
-        assert material.get("pribambase_material_schema") == 13
+        assert material.get("pribambase_material_schema") == 15
         master = next(
             node
             for node in material.node_tree.nodes
@@ -258,25 +262,18 @@ def main() -> None:
         assert master.node_tree.name == projection.MASTER_GROUP_NAME
         assert master.inputs["Emission Strength"].default_value == 3.5
         assert master.inputs["Toon Steps"].default_value == 8
+        assert tuple(state.shadow_color) == (0.125, 0.25, 0.5)
+        assert tuple(master.inputs["Shadow Color"].default_value) == (0.125, 0.25, 0.5, 1)
         assert master.inputs["Rim Strength"].default_value == 0.75 and state.rim_width == 2
         assert master.inputs["Rim Fade Angle"].default_value == state.rim_fade_angle
         assert master.inputs["Rim Sector Angle"].default_value == state.rim_sector_angle
-        cycles_rim = next((node for node in material.node_tree.nodes
-                           if node.get("pribambase_role") == "cycles-rim"), None)
-        if cycles_rim is not None:
-            assert cycles_rim.inputs["Rim Fade Angle"].default_value == state.rim_fade_angle
-            assert cycles_rim.inputs["Rim Sector Angle"].default_value == state.rim_sector_angle
         state.rim_fade_angle = 0
         assert master.inputs["Rim Fade Angle"].default_value == 0
-        if cycles_rim is not None:
-            assert cycles_rim.inputs["Rim Fade Angle"].default_value == 0
         state.rim_width = 1
         state.rim_strength = 1
         state.rim_fade_angle = math.radians(30)
         state.rim_sector_angle = math.radians(30)
         assert master.inputs["Rim Sector Angle"].default_value == state.rim_sector_angle
-        if cycles_rim is not None:
-            assert cycles_rim.inputs["Rim Sector Angle"].default_value == state.rim_sector_angle
 
         normals = importlib.import_module(f"{ADDON_MODULE_NAME}.normals")
         # Smooth shading must not alter the polygon-normal geometric reference.
@@ -300,6 +297,7 @@ def main() -> None:
         assert smooth_reference is not None and tuple(smooth_reference.size) == tuple(reference.size)
         assert smooth_reference.colorspace_settings.name == "Non-Color"
         assert not np.allclose(reference.pixels[:], smooth_reference.pixels[:]), "Smooth bake equals polygon bake"
+        assert normals.material_image(scene) == smooth_reference
         assert tuple(p.use_smooth for p in cube.data.polygons) == smoothing_flags, "Bake changed mesh shading"
         assert b"geometry-normal-smooth" in normals.default_message(scene, mode="SMOOTH")
 

@@ -179,7 +179,7 @@ bl_info = {
     "name": "Pribambase",
     "author": "lampysprites",
     "description": "Paint pixelart textures in Blender using Aseprite",
-    "blender": (4, 0, 0),
+    "blender": (5, 3, 0),
     "version": (2, 5, 0),
     "location": "\"Pribambase\" panel in the 3D Viewport sidebar",
     "category": "Paint"
@@ -281,7 +281,10 @@ def repair_project_material():
         for scene in bpy.data.scenes:
             normals.migrate_scene(scene)
             normals.mark_geometry_dirty(scene, all_frames=True)
-        projection.update_project_material(bpy.context.scene)
+        scene = bpy.context.scene
+        if scene is not None and scene.sb_state.projection_material is not None:
+            projection.configure_renderer(scene)
+            projection.update_project_material(scene)
     except Exception as error:
         print(f"Pribambase: could not upgrade project material: {error}")
 
@@ -316,8 +319,16 @@ def start():
 
 @persistent
 def sb_on_render_pre(scene):
-    if not workspace.is_rendering():
+    if workspace.is_rendering() or scene.sb_state.projection_material is None:
+        return
+    if scene.render.engine != projection.RENDER_ENGINE:
+        print("Pribambase: use Create / Repair Material to configure EEVEE before rendering.")
+        return
+    try:
+        projection.configure_renderer(scene)
         projection.update_project_material(scene)
+    except RuntimeError as error:
+        print(f"Pribambase: {error}")
 
 
 @persistent

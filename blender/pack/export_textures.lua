@@ -168,7 +168,7 @@ local function export_asset(job)
     local poseReference=recenter(normalReference,dx,-dy)
     -- A transparent reference isolates the author's paint during strict validation.
     Normals.receiveDefault(sprite,i,job.normalFallback and poseReference or blank,"FLAT")
-    local normal=assert(Channels.renderNormal(sprite,i),"Could not compose World Normal")
+    local normal=assert(Channels.renderNormal(sprite,i,"FLAT"),"Could not compose World Normal")
     if not job.normalFallback then
       local missing=missingNormalPixels(normal,poseReference)
       if missing>0 then
