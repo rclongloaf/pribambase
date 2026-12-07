@@ -99,6 +99,7 @@ def workspace_manifest(scene: bpy.types.Scene, manifest_path: Path) -> dict[str,
             "image": state.projection_image.name if state.projection_image is not None else "",
             "material_image": state.material_image.name if state.material_image is not None else "",
             "emission_strength": state.emission_strength,
+            "toon_steps": state.toon_steps,
             "padding": state.projection_padding,
             "auto_grow": state.projection_auto_grow,
             "canvas": {
@@ -182,6 +183,7 @@ def load_manifest(scene: bpy.types.Scene, manifest_path: Path) -> None:
         state.projection_image = bpy.data.images.get(image_name)
         state.material_image = bpy.data.images.get(material_image_name)
         state.emission_strength = float(projection_data.get("emission_strength", 2.0))
+        state.toon_steps = int(projection_data.get("toon_steps", state.toon_steps))
         state.projection_padding = int(projection_data.get("padding", 2))
         state.projection_auto_grow = bool(projection_data.get("auto_grow", True))
         canvas = projection_data.get("canvas", {})

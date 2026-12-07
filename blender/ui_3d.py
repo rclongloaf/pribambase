@@ -119,6 +119,13 @@ class SB_PT_panel_link(bpy.types.Panel):
         projected.prop(state, "projection_image")
         projected.prop(state, "material_image")
         projected.prop(state, "emission_strength")
+        projected.prop(state, "toon_steps")
+        if (
+            state.toon_steps
+            and context.scene.render.engine == 'BLENDER_EEVEE'
+            and not projection.toon.EEVEE_SUPPORTED
+        ):
+            projected.label(text="Toon Steps requires Cycles in this Blender version", icon='INFO')
 
         options = projected.row(align=True)
         options.prop(state, "projection_padding")

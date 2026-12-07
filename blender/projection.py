@@ -10,6 +10,8 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
+from . import toon
+
 
 PROFILE_NAME = "global_iso_v1"
 PIXELS_PER_METER = 32.0
@@ -18,9 +20,9 @@ PROJECTION_ELEVATION = math.radians(30.0)
 CAMERA_ROTATION_X = math.radians(60.0)
 CAMERA_DISTANCE = 20.0
 PROJECTION_GROUP_NAME = "PB_GlobalProjection_v1"
-MASTER_GROUP_NAME = "PB_MasterShader_v4"
-MASTER_GROUP_SCHEMA = 4
-PROJECT_MATERIAL_SCHEMA = 9
+MASTER_GROUP_NAME = "PB_MasterShader_v5_EEVEE" if toon.EEVEE_SUPPORTED else "PB_MasterShader_v5"
+MASTER_GROUP_SCHEMA = 5
+PROJECT_MATERIAL_SCHEMA = 10
 PIXEL_FILTER_SIZE = 0.01
 
 _scanning = False
@@ -306,6 +308,11 @@ def ensure_master_group() -> bpy.types.ShaderNodeTree:
     emission.default_value = 0.0
     emission_strength = _new_group_socket(tree, "Emission Strength", 'INPUT', 'NodeSocketFloat')
     emission_strength.default_value = 2.0
+    toon_steps = _new_group_socket(tree, toon.STEPS_SOCKET, 'INPUT', 'NodeSocketInt')
+    toon_steps.default_value = toon.DEFAULT_STEPS
+    toon_steps.min_value = 0
+    toon_steps.max_value = toon.MAX_STEPS
+    toon_steps.description = "Angular diffuse bands over 90 degrees. Set 0 for smooth lighting."
     _new_group_socket(tree, "Surface Normal", 'INPUT', 'NodeSocketVector')
     _new_group_socket(tree, "EEVEE Shader", 'OUTPUT', 'NodeSocketShader')
     _new_group_socket(tree, "Cycles Shader", 'OUTPUT', 'NodeSocketShader')
@@ -406,7 +413,39 @@ def ensure_master_group() -> bpy.types.ShaderNodeTree:
     links.new(ao_mix.outputs[0], add_emission.inputs[1])
     links.new(emission_color.outputs[0], add_emission.inputs[2])
     links.new(add_emission.outputs[0], eevee_output.inputs['Color'])
-    links.new(eevee_output.outputs['Emission'], group_output.inputs['EEVEE Shader'])
+    eevee_surface = eevee_output.outputs['Emission']
+    if toon.EEVEE_SUPPORTED:
+        enabled = toon.math_node(
+            tree, 'GREATER_THAN', group_input.outputs[toon.STEPS_SOCKET], 0, at=(40, -1100),
+        )
+        dielectric, metal = toon.reflections(tree, group_input.outputs, at=(-680, 500))
+        reflection = nodes.new('ShaderNodeMixShader')
+        reflection.label = "Metallic Weight"
+        reflection.location = (-460, 500)
+        links.new(group_input.outputs['Metallic'], reflection.inputs[0])
+        links.new(dielectric.outputs['BSDF'], reflection.inputs[1])
+        links.new(metal.outputs['BSDF'], reflection.inputs[2])
+        reflection_rgb = nodes.new('ShaderNodeShaderToRGB')
+        reflection_rgb.location = (-260, 500)
+        links.new(reflection.outputs[0], reflection_rgb.inputs['Shader'])
+        surface_rgb = nodes.new('ShaderNodeMixRGB')
+        surface_rgb.label = "Toon Steps > 0"
+        surface_rgb.location = (-60, 500)
+        surface_rgb["pribambase_role"] = "eevee-toon-reflections"
+        links.new(enabled, surface_rgb.inputs[0])
+        links.new(shader_to_rgb.outputs['Color'], surface_rgb.inputs[1])
+        links.new(reflection_rgb.outputs['Color'], surface_rgb.inputs[2])
+        links.new(surface_rgb.outputs[0], ao_mix.inputs[1])
+        toon_diffuse = toon.eevee_diffuse(
+            tree, group_input.outputs, inverse_ao.outputs[0], material_ao_weight.outputs[0],
+        )
+        combine = nodes.new('ShaderNodeAddShader')
+        combine.label = "Diffuse + Reflections + Emission"
+        combine.location = (1850, -220)
+        links.new(eevee_surface, combine.inputs[0])
+        links.new(toon_diffuse, combine.inputs[1])
+        eevee_surface = combine.outputs[0]
+    links.new(eevee_surface, group_output.inputs['EEVEE Shader'])
 
     # Cycles cannot separate direct and indirect light inside a material node
     # tree. Keep the proper metallic Principled material and let geometry/GI
@@ -429,7 +468,10 @@ def ensure_master_group() -> bpy.types.ShaderNodeTree:
         links.new(group_input.outputs['Emission Mask'], emission_multiply.inputs[0])
         links.new(group_input.outputs['Emission Strength'], emission_multiply.inputs[1])
         links.new(emission_multiply.outputs[0], emission_strength_input)
-    links.new(cycles_pbr.outputs['BSDF'], group_output.inputs['Cycles Shader'])
+    cycles_surface = toon.cycles_surface(
+        tree, group_input.outputs, cycles_pbr.outputs['BSDF'], emission_multiply.outputs[0],
+    )
+    links.new(cycles_surface, group_output.inputs['Cycles Shader'])
 
     tree["pribambase_material_schema"] = MASTER_GROUP_SCHEMA
     tree["pribambase_ao_mode"] = "light-weighted-eevee"
@@ -527,6 +569,7 @@ def ensure_project_material(
     master.location = (260, 0)
     master["pribambase_role"] = "master"
     master.inputs['Emission Strength'].default_value = state.emission_strength
+    master.inputs[toon.STEPS_SOCKET].default_value = state.toon_steps
     texture = nodes.new('ShaderNodeTexImage')
     texture.image = image
     texture.interpolation = 'Closest'
@@ -615,6 +658,7 @@ def update_project_material(scene: bpy.types.Scene) -> None:
         or not any(
             node.get("pribambase_role") == "master"
             and node.node_tree is not None
+            and node.node_tree.name == MASTER_GROUP_NAME
             and node.node_tree.get("pribambase_material_schema") == MASTER_GROUP_SCHEMA
             for node in material.node_tree.nodes
         )
@@ -635,8 +679,9 @@ def update_project_material(scene: bpy.types.Scene) -> None:
         return
     for node in material.node_tree.nodes:
         role = node.get("pribambase_role")
-        if role == "master" and node.inputs.get('Emission Strength') is not None:
+        if role == "master":
             node.inputs['Emission Strength'].default_value = scene.sb_state.emission_strength
+            node.inputs[toon.STEPS_SOCKET].default_value = scene.sb_state.toon_steps
         elif role == "albedo":
             node.image = scene.sb_state.projection_image
         elif role == "orme":

@@ -150,9 +150,9 @@ def main() -> None:
             if node.get("pribambase_role") == "master"
         )
         master_tree = master.node_tree
-        assert material.get("pribambase_material_schema") == 9
-        assert master_tree.name == "PB_MasterShader_v4"
-        assert master_tree.get("pribambase_material_schema") == 4
+        assert material.get("pribambase_material_schema") == 10
+        assert master_tree.name == projection.MASTER_GROUP_NAME
+        assert master_tree.get("pribambase_material_schema") == 5
         assert master_tree.get("pribambase_ao_mode") == "light-weighted-eevee"
         assert master.outputs.get("EEVEE Shader") is not None
         assert master.outputs.get("Cycles Shader") is not None
@@ -161,6 +161,7 @@ def main() -> None:
         assert master.inputs.get("Metallic") is not None
         assert master.inputs.get("Emission Mask") is not None
         assert master.inputs.get("Surface Normal") is not None
+        assert master.inputs["Toon Steps"].default_value == 6
 
         def role(name):
             return next(
@@ -214,7 +215,10 @@ def main() -> None:
         assert linked_from(role("ao-smooth-metal").inputs[1], "ao-inverse-roughness")
         assert linked_from(role("ao-material-weight").inputs[1], "ao-smooth-metal")
         assert linked_from(role("ao-by-material").inputs[1], "ao-material-weight")
-        assert linked_from(role("ao-lit-color").inputs[1], "eevee-lighting-color")
+        eevee_color = (
+            "eevee-toon-reflections" if projection.toon.EEVEE_SUPPORTED else "eevee-lighting-color"
+        )
+        assert linked_from(role("ao-lit-color").inputs[1], eevee_color)
         assert linked_from(role("eevee-final-color").inputs[2], "emission-color")
         assert linked_from(role("eevee-output").inputs['Color'], "eevee-final-color")
         output_targets = {
@@ -228,19 +232,22 @@ def main() -> None:
         }
         state.emission_strength = 3.5
         assert master.inputs["Emission Strength"].default_value == 3.5
+        state.toon_steps = 8
+        assert master.inputs["Toon Steps"].default_value == 8
 
         # Existing project materials are rebuilt in-place and keep their
         # scene-level controls when the add-on is reloaded.
-        material["pribambase_material_schema"] = 5
+        material["pribambase_material_schema"] = 9
         projection.update_project_material(scene)
-        assert material.get("pribambase_material_schema") == 9
+        assert material.get("pribambase_material_schema") == 10
         master = next(
             node
             for node in material.node_tree.nodes
             if node.get("pribambase_role") == "master"
         )
-        assert master.node_tree.name == "PB_MasterShader_v4"
+        assert master.node_tree.name == projection.MASTER_GROUP_NAME
         assert master.inputs["Emission Strength"].default_value == 3.5
+        assert master.inputs["Toon Steps"].default_value == 8
 
         normals = importlib.import_module(f"{ADDON_MODULE_NAME}.normals")
         # Smooth shading must not alter the polygon-normal geometric reference.

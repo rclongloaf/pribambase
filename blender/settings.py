@@ -23,6 +23,7 @@
 import bpy
 
 from .addon import addon
+from .toon import DEFAULT_STEPS, MAX_STEPS
 
 
 def _update_project_material(self, context) -> None:
@@ -130,6 +131,15 @@ class SB_State(bpy.types.PropertyGroup):
         default=2.0,
         min=0.0,
         max=100.0,
+        update=_update_project_material,
+    )
+
+    toon_steps: bpy.props.IntProperty(
+        name="Toon Steps",
+        description="Angular diffuse bands over 90 degrees. Set 0 for smooth lighting",
+        default=DEFAULT_STEPS,
+        min=0,
+        max=MAX_STEPS,
         update=_update_project_material,
     )
 
