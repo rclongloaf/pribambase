@@ -156,7 +156,7 @@ local ok, message = pcall(function()
     callbacks["Use Smooth"]()
     assert(app.fgColor.rgbaPixel == valid)
     assert(dialog.controls.use_flat.enabled)
-    assert(Channels.renderNormal(sprite,1).bytes == hidden.bytes)
+    assert(Channels.renderNormal(sprite,1).bytes == before, "Rebuilding Smooth changed initialized artist paint")
     local requested
     pribambase_normal_request=function(frame) requested=frame return true end
     callbacks["Rebuild Both References"]()

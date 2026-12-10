@@ -86,7 +86,10 @@ sprite.layers[1].name = "Keep artist color"
 sprite.cels[1].image:clear(pc.rgba(12,34,56,255))
 Channels.initialize(sprite)
 local before = Channels.renderBaseColor(sprite,1).bytes
--- Simulate v2.4's read-only generated normal.
+-- Simulate an existing artist layer and v2.4's read-only generated normal.
+local starter = Normals.paintLayer(sprite, false)
+Normals.paintLayer(sprite, true)
+sprite:deleteLayer(starter)
 app.command.NewLayer{reference=true}
 local legacy = app.activeLayer
 legacy.name = "Pribambase World Normal"
@@ -114,6 +117,7 @@ local smooth = Image(3,2,ColorMode.RGB)
 smooth:clear(pc.rgba(128,0,128,255))
 local smoothLayer = Normals.receiveDefault(sprite,1,smooth,"SMOOTH")
 assert(smoothLayer ~= referenceLayer and smoothLayer.isReference and not smoothLayer.isEditable)
+assert(paint:cel(1) == nil, "Existing channels must retain their transparent paint layers")
 assert(Normals.defaultImage(sprite,1,"SMOOTH").bytes == smooth.bytes)
 assert(Normals.render(sprite,1).bytes == smooth.bytes, "Smooth must become the base for unpainted normals")
 assert(Channels.renderNormal(sprite,1,"FLAT").bytes == reference.bytes)
@@ -175,4 +179,47 @@ assert(Normals.defaultImage(reopened,1).bytes == updated.bytes)
 assert(Normals.defaultImage(reopened,1,"SMOOTH").bytes == smooth.bytes)
 assert(Normals.paintLayer(reopened,false):cel(1).image.bytes == artistBytes)
 reopened:close()
+
+local fresh = Sprite(3,2,ColorMode.RGB)
+app.activeSprite = fresh
+fresh:newEmptyFrame()
+fresh:newEmptyFrame()
+local baked = Image(smooth)
+baked:drawPixel(0,0,pc.rgba(0,0,0,0))
+-- Handle an already available reference and one arriving after channel initialization.
+Normals.receiveDefault(fresh,1,baked,"SMOOTH")
+Channels.initialize(fresh)
+local backing = Normals.paintLayer(fresh,false)
+assert(backing:cel(1).image.bytes == baked.bytes)
+Normals.receiveDefault(fresh,2,reference,"FLAT")
+assert(not backing:cel(2), "Flat must not initialize artist paint")
+Normals.receiveDefault(fresh,2,baked,"SMOOTH")
+assert(backing:cel(2).image.bytes == baked.bytes, "First Smooth did not initialize frame 2")
+assert(Channels.renderNormal(fresh,2,"FLAT"):getPixel(1,0) == baked:getPixel(1,0))
+fresh:deleteCel(backing:cel(1))
+fresh:deleteCel(Normals.defaultLayer(fresh,"SMOOTH"):cel(1))
+Normals.receiveDefault(fresh,1,baked,"SMOOTH")
+assert(not backing:cel(1), "Rebuilding a seeded frame filled it again while another frame was pending")
+
+local artist = Normals.paintLayer(fresh,true)
+fresh:newCel(artist,3,ink,Point(1,0))
+Normals.receiveDefault(fresh,3,smooth,"SMOOTH")
+assert(not backing:cel(3), "First Smooth must respect existing artist paint")
+assert(artist:cel(3).image.bytes == ink.bytes)
+fresh:newEmptyFrame()
+Normals.receiveDefault(fresh,4,smooth,"SMOOTH")
+assert(not backing:cel(4), "Adding a frame restarted World Normal initialization")
+backing:cel(2).image = ink
+Normals.receiveDefault(fresh,2,smooth,"SMOOTH")
+assert(backing:cel(2).image.bytes == ink.bytes, "Smooth refresh overwrote paint")
+fresh:deleteLayer(Normals.defaultLayer(fresh,"SMOOTH"))
+local freshPath = app.params.result .. ".normal-initialization.aseprite"
+assert(fresh:saveAs(freshPath))
+fresh:close()
+fresh = Sprite{fromFile=freshPath}
+Channels.initialize(fresh)
+Normals.receiveDefault(fresh,1,smooth,"SMOOTH")
+assert(not Normals.paintLayer(fresh,false):cel(1), "Reopening an erased frame initialized paint a second time")
+fresh:close()
+
 print("Pribambase normal palette, migration and comparison tests passed")

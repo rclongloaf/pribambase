@@ -25,7 +25,7 @@ import math
 import bpy
 
 from .addon import addon
-from .rim_mask import DEFAULT_FADE_ANGLE, DEFAULT_SECTOR_ANGLE, DEFAULT_WIDTH, MAX_WIDTH, MIN_SECTOR_ANGLE
+from .rim_mask import DEFAULT_FADE_ANGLE, DEFAULT_SECTOR_ANGLE, MIN_SECTOR_ANGLE
 from .toon import DEFAULT_SHADOW_COLOR, DEFAULT_STEPS, MAX_STEPS
 
 
@@ -155,15 +155,6 @@ class SB_State(bpy.types.PropertyGroup):
         name="Rim Lighting",
         description="Light the projected silhouette from sources behind the object",
         default=True,
-        update=_update_scene_lighting,
-    )
-
-    rim_width: bpy.props.IntProperty(
-        name="Rim Width",
-        description="Inner width of the silhouette band in projection pixels",
-        default=DEFAULT_WIDTH,
-        min=1,
-        max=MAX_WIDTH,
         update=_update_scene_lighting,
     )
 

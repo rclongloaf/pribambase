@@ -167,9 +167,9 @@ def main() -> None:
             if node.get("pribambase_role") == "master"
         )
         master_tree = master.node_tree
-        assert material.get("pribambase_material_schema") == 17
+        assert material.get("pribambase_material_schema") == projection.PROJECT_MATERIAL_SCHEMA
         assert master_tree.name == projection.MASTER_GROUP_NAME
-        assert master_tree.get("pribambase_material_schema") == 12
+        assert master_tree.get("pribambase_material_schema") == projection.MASTER_GROUP_SCHEMA
         assert master_tree.get("pribambase_ao_mode") == "light-weighted-eevee"
         assert master.outputs.get("EEVEE Shader") is not None
         assert tuple(master.inputs["Shadow Color"].default_value) == (0.25, 0.25, 0.25, 1)
@@ -181,7 +181,7 @@ def main() -> None:
         assert not hasattr(state, "emission_strength")
         assert master.inputs.get("Surface Normal") is not None
         assert master.inputs["Toon Steps"].default_value == 6
-        assert state.rim_enabled and state.rim_width == 1
+        assert state.rim_enabled
         assert master.inputs["Rim Strength"].default_value == 1
         assert math.isclose(math.degrees(state.rim_fade_angle), 30, abs_tol=1e-4)
         assert master.inputs["Rim Fade Angle"].default_value == state.rim_fade_angle
@@ -245,7 +245,6 @@ def main() -> None:
         assert master.inputs["Toon Steps"].default_value == 8
         state.shadow_color = (0.125, 0.25, 0.5)
         assert tuple(master.inputs["Shadow Color"].default_value) == (0.125, 0.25, 0.5, 1)
-        state.rim_width = 2
         state.rim_strength = 0.75
         state.rim_fade_angle = math.radians(45)
         state.rim_sector_angle = math.radians(50)
@@ -258,7 +257,7 @@ def main() -> None:
         state["emission_strength"] = 3.5
         material["pribambase_material_schema"] = 14
         projection.update_project_material(scene)
-        assert material.get("pribambase_material_schema") == 17
+        assert material.get("pribambase_material_schema") == projection.PROJECT_MATERIAL_SCHEMA
         master = next(
             node
             for node in material.node_tree.nodes
@@ -269,12 +268,11 @@ def main() -> None:
         assert master.inputs["Toon Steps"].default_value == 8
         assert tuple(state.shadow_color) == (0.125, 0.25, 0.5)
         assert tuple(master.inputs["Shadow Color"].default_value) == (0.125, 0.25, 0.5, 1)
-        assert master.inputs["Rim Strength"].default_value == 0.75 and state.rim_width == 2
+        assert master.inputs["Rim Strength"].default_value == 0.75
         assert master.inputs["Rim Fade Angle"].default_value == state.rim_fade_angle
         assert master.inputs["Rim Sector Angle"].default_value == state.rim_sector_angle
         state.rim_fade_angle = 0
         assert master.inputs["Rim Fade Angle"].default_value == 0
-        state.rim_width = 1
         state.rim_strength = 1
         state.rim_fade_angle = math.radians(30)
         state.rim_sector_angle = math.radians(30)
@@ -324,19 +322,15 @@ def main() -> None:
         packed_normal = normal_texture.image
         assert packed_normal == normals.material_texture(scene) and packed_normal != painted
         assert packed_normal.alpha_mode == 'CHANNEL_PACKED'
-        assert master.inputs["Rim Depth"].links[0].from_socket == normal_texture.outputs["Alpha"]
+        assert master.inputs.get("Rim Depth") is None
+        assert master.inputs["Rim Mask"].links[0].from_socket == normal_texture.outputs["Alpha"]
         rgba = np.asarray(packed_normal.pixels[:]).reshape(canvas.height, canvas.width, 4)
         assert np.allclose(rgba[..., :3], np.asarray(painted_pixels).reshape(rgba.shape)[..., :3])
         silhouette = np.asarray(reference_pixels).reshape(rgba.shape)[..., 3] > .5
         neighbors = np.pad(silhouette, 1)
         interior = (neighbors[2:, 1:-1] & neighbors[:-2, 1:-1]
                     & neighbors[1:-1, 2:] & neighbors[1:-1, :-2])
-        depth = np.rint(rgba[..., 3] * 255).astype(int)
-        assert np.array_equal(depth == 1, silhouette & ~interior)
-        assert np.count_nonzero((depth > 0) & (depth <= 2)) > np.count_nonzero(depth == 1)
-        state.rim_width = 2
-        assert np.array_equal(np.asarray(packed_normal.pixels[:]).reshape(rgba.shape)[..., 3], rgba[..., 3])
-        state.rim_width = 1
+        assert np.array_equal(rgba[..., 3], silhouette & ~interior)
         expanded = projection.Layout(canvas.min_x, canvas.min_y, canvas.max_x + 2, canvas.max_y + 2)
         projection.set_state_layout(scene, expanded)
         projection.update_project_material(scene)
@@ -364,10 +358,21 @@ def main() -> None:
         legacy_master = other_master.node_tree.copy()
         legacy_master.name = "PB_MasterShader_v11_Legacy"
         legacy_master.interface.new_socket(name='Emission Strength', in_out='INPUT', socket_type='NodeSocketFloat')
+        legacy_master.interface.new_socket(name='Rim Depth', in_out='INPUT', socket_type='NodeSocketFloat')
         other_master.node_tree = legacy_master
         other_master.inputs['Emission Strength'].default_value = 0.75
         other_albedo = image.copy()
         other_orme = orme.copy()
+        other_normal = packed_normal.copy()
+        depth_pixels = rgba.copy()
+        depth_pixels[..., 3] = (rgba[..., 3] + 2 * interior) / 255
+        other_normal.pixels.foreach_set(depth_pixels.astype(np.float32).ravel())
+        other_normal["pribambase_rim_depth"] = True
+        other_nodes["world-normal"].image = other_normal
+        for link in list(other_master.inputs["Rim Mask"].links):
+            other_material.node_tree.links.remove(link)
+        other_material.node_tree.links.new(other_nodes["world-normal"].outputs["Alpha"],
+                                          other_master.inputs["Rim Depth"])
         other_nodes["albedo"].image = other_albedo
         other_nodes["orme"].image = other_orme
         other_mesh = bpy.data.meshes.new("Other Asset")
@@ -381,9 +386,12 @@ def main() -> None:
         assert other_nodes["orme"].image == other_orme
         assert other_master.inputs['Base Color'].links[0].from_node == other_nodes["albedo"]
         assert other_master.inputs['Emission Mask'].links[0].from_node == other_nodes["orme"]
+        assert other_master.inputs['Rim Mask'].links[0].from_node == other_nodes["world-normal"]
+        assert np.allclose(np.asarray(other_normal.pixels[:]).reshape(rgba.shape), rgba)
         bpy.data.objects.remove(other_object, do_unlink=True)
         bpy.data.meshes.remove(other_mesh)
         bpy.data.materials.remove(other_material)
+        bpy.data.images.remove(other_normal)
 
         # Per-frame binding never displays the preceding frame's painted map.
         scene.frame_set(2)
@@ -472,6 +480,26 @@ def main() -> None:
                           + struct.pack("<I", len(normal_payload)) + normal_payload)
         loop.run_until_complete(addon.addon.handlers.process(normal_message))
         assert np.allclose(normals.painted_image(scene).pixels[:4], (1,128/255,128/255,1))
+
+        rim = np.zeros((canvas.height, canvas.width), dtype=np.uint8)
+        rim[0, 0], rim[-1, -1] = 128, 255
+        rim_channel = b"rim-mask"
+        for frame, values in ((1, rim), (2, np.zeros_like(rim))):
+            rim_payload = values.tobytes()
+            rim_message = (b"P" + struct.pack("<HHI", canvas.width, canvas.height, frame)
+                           + struct.pack("<I", len(rim_channel)) + rim_channel
+                           + struct.pack("<I", len(source)) + source
+                           + struct.pack("<I", len(rim_payload)) + rim_payload)
+            loop.run_until_complete(addon.addon.handlers.process(rim_message))
+        for frame, values in ((2, np.zeros_like(rim)), (1, rim)):
+            scene.frame_set(frame)
+            projection.update_project_material(scene)
+            pixels = np.asarray(normal_texture.image.pixels[:]).reshape(rgba.shape)
+            assert np.array_equal(np.rint(pixels[::-1, :, 3] * 255).astype(np.uint8), values)
+        assert np.allclose(pixels[..., :3], (1, 128/255, 128/255))
+        normals.generate_default(scene, force=True)
+        pixels = np.asarray(normal_texture.image.pixels[:]).reshape(rgba.shape)
+        assert np.array_equal(np.rint(pixels[::-1, :, 3] * 255).astype(np.uint8), rim)
 
         camera = projection.restore_projection_camera(scene)
         assert camera.data.type == 'ORTHO'

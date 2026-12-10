@@ -18,14 +18,15 @@ if pribambase_channels_dlg then
     return
 end
 
-local labels = {"Base Color", "Ambient Occlusion", "Roughness", "Metallic", "Emission", "World Normal"}
+local labels = {"Base Color", "Ambient Occlusion", "Roughness", "Metallic", "Emission", "World Normal", "Rim Mask"}
 local ids = {
     ["Base Color"]="base_color",
     ["Ambient Occlusion"]="ao",
     ["Roughness"]="roughness",
     ["Metallic"]="metallic",
     ["Emission"]="emission",
-    ["World Normal"]="normal"
+    ["World Normal"]="normal",
+    ["Rim Mask"]="rim_mask"
 }
 local settings = pribambase_settings
 local initialChannel = settings and settings.channelEditorChannel or "Base Color"
@@ -255,7 +256,8 @@ local sendControls = {
     {id="send_roughness", channel="roughness"},
     {id="send_metallic", channel="metallic"},
     {id="send_emission", channel="emission"},
-    {id="send_normal", channel="normal"}
+    {id="send_normal", channel="normal"},
+    {id="send_rim_mask", channel="rim_mask"}
 }
 
 
@@ -335,9 +337,11 @@ end
 
 local function activate()
     if settings ~= nil then settings.channelEditorChannel = dlg.data.channel end
+    local sprite = app.activeSprite
+    local migrating = not Channels.hasStructure(sprite) or Channels.needsMigration(sprite)
     mutate("Select Pribambase channel", function()
         Channels.activate(currentSprite(), selectedId(), dlg.data.value)
-    end, false)
+    end, migrating)
     updatePresets()
 end
 
@@ -430,6 +434,9 @@ dlg:check{id="send_emission", label="Emission", selected=true, onclick=function(
 end}
 dlg:check{id="send_normal", label="World Normal", selected=true, onclick=function()
     setSendEnabled("send_normal", "normal")
+end}
+dlg:check{id="send_rim_mask", label="Rim Mask", selected=true, onclick=function()
+    setSendEnabled("send_rim_mask", "rim_mask")
 end}
 dlg:separator{text="Channel Overlay"}
 dlg:slider{

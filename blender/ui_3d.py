@@ -243,7 +243,6 @@ class SB_PT_scene_lighting(bpy.types.Panel):
         header.label(text="Rim Settings")
         if body is not None:
             body.enabled = state.rim_enabled
-            body.prop(state, "rim_width")
             body.prop(state, "rim_strength")
             body.prop(state, "rim_fade_angle")
             body.prop(state, "rim_sector_angle")

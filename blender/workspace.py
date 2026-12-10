@@ -101,7 +101,6 @@ def workspace_manifest(scene: bpy.types.Scene, manifest_path: Path) -> dict[str,
             "toon_steps": state.toon_steps,
             "shadow_color": list(state.shadow_color),
             "rim_enabled": state.rim_enabled,
-            "rim_width": state.rim_width,
             "rim_strength": state.rim_strength,
             "rim_fade_angle": math.degrees(state.rim_fade_angle),
             "rim_sector_angle": math.degrees(state.rim_sector_angle),
@@ -194,7 +193,6 @@ def load_manifest(scene: bpy.types.Scene, manifest_path: Path) -> None:
             state.toon_steps = int(projection_data.get("toon_steps", state.toon_steps))
             if (shadow_color := projection.saved_shadow_color(projection_data)) is not None:
                 state.shadow_color = shadow_color
-            state.rim_width = int(projection_data.get("rim_width", state.rim_width))
             state.rim_strength = float(projection_data.get("rim_strength", state.rim_strength))
             if "rim_fade_angle" in projection_data:
                 state.rim_fade_angle = math.radians(float(projection_data["rim_fade_angle"]))

@@ -62,8 +62,6 @@ def read_pair(project, ident):
         "height": int(canvas["height"]),
         "left": int(canvas["min_x"]),
         "bottom": int(canvas["min_y"]),
-        "rimEnabled": bool(projection.get("rim_enabled", True)),
-        "rimWidth": min(64, max(1, int(projection.get("rim_width", 1)))),
     }
     for source, key in [("blender", "blend"), ("aseprite", "sprite")]:
         file = (folder / pair["sources"][source]).resolve(strict=True)

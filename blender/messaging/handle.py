@@ -105,7 +105,7 @@ class ChannelImage(Handler):
         source: str,
         data: np.array,
     ):
-        if channel not in {"orme", "world-normal"}:
+        if channel not in {"orme", "world-normal", "rim-mask"}:
             print(f"Pribambase: unsupported material channel image {channel!r}")
             return
 
@@ -124,10 +124,11 @@ class ChannelImage(Handler):
         await wait_for_interface_unlock()
         if frame < scene.frame_start or frame > scene.frame_end:
             return
-        if channel == "world-normal":
+        if channel != "orme":
             from .. import normals
 
-            normals.receive_painted(scene, size[0], size[1], frame, data)
+            receive = normals.receive_painted if channel == "world-normal" else normals.receive_rim_mask
+            receive(scene, *size, frame, data)
             return
         image = projection.ensure_material_image(scene, size[0], size[1])
         util.update_image(size[0], size[1], image.name, data)

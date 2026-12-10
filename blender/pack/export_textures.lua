@@ -4,6 +4,7 @@ local extension=app.fs.joinPath(app.fs.userConfigPath,"extensions","pribambase")
 local channelsPath=app.fs.joinPath(extension,"Channels.lua")
 assert(app.fs.isFile(channelsPath),"Install the Pribambase extension in Aseprite to export its channels.")
 local Channels=dofile(channelsPath)
+assert(type(Channels.rimMaskPayload)=="function","Update the Pribambase extension in Aseprite to export Rim Mask.")
 local Normals=dofile(app.fs.joinPath(extension,"Normals.lua"))
 local rgba=app.pixelColor.rgba
 local pixel=app.pixelColor
@@ -83,10 +84,11 @@ local function saveAtlas(channel,output)
   return {pages=pages,rects=rects}
 end
 
-local function recenter(image,dx,dy)
+local function recenter(image,dx,dy,fill)
   if dx==0 and dy==0 then return image end
   local shifted=Image(image.spec)
-  -- Channel-packed ORME alpha is data. Move the raw RGBA bytes without compositing.
+  if fill then shifted:clear(fill) end
+  -- Packed alpha is data. Move the raw RGBA bytes without compositing.
   for y=math.max(0,dy),math.min(image.height-1,image.height-1+dy) do
     for x=math.max(0,dx),math.min(image.width-1,image.width-1+dx) do
       shifted:drawPixel(x,y,image:getPixel(x-dx,y-dy))
@@ -99,7 +101,7 @@ local function normalMap(normal,rim)
   local result=Image(normal.spec)
   for it in result:pixels() do
     local p=normal:getPixel(it.x,it.y)
-    local mask=rim and rim:byte(it.y*normal.width+it.x+1) or 0
+    local mask=rim:byte(it.y*normal.width+it.x+1)
     if pixel.rgbaA(p)>0 then
       it(rgba(pixel.rgbaR(p),pixel.rgbaG(p),pixel.rgbaB(p),mask))
     else
@@ -122,7 +124,6 @@ end
 local function export_asset(job)
   local asset=job.asset
   local sprite=assert(app.open(asset.sprite),asset.sprite)
-  assert(Channels.hasStructure(sprite),"Pribambase layers missing in "..asset.sprite)
   assert(sprite.colorMode==ColorMode.RGB and sprite.width==asset.width and sprite.height==asset.height,
     "Aseprite canvas no longer matches the UV canvas in "..asset.id)
   assert(#asset.poses==1 or #sprite.frames==#asset.poses,
@@ -133,9 +134,11 @@ local function export_asset(job)
     assert(tag.name=="loop" and tag.aniDir==AniDir.FORWARD and tag.fromFrame.frameNumber==1
       and tag.toFrame.frameNumber==#sprite.frames,"The loop tag must cover all frames in "..asset.id)
   end
+  if not Channels.hasStructure(sprite) or Channels.needsMigration(sprite) then
+    Channels.initialize(sprite)
+  end
   local blank=Image(sprite.spec)
   local references={}
-  local rimMasks={}
 
   local channels,durations={},{}
   local function record(name,stem,image,index)
@@ -187,13 +190,9 @@ local function export_asset(job)
     local restOrme=recenter(orme,-dx,dy)
     record("baseColor","base_color",restColor,i)
     record("orm","orme",restOrme,i)
-    local rim=pose.rimMask and rimMasks[pose.rimMask] or nil
-    if pose.rimMask and not rim then
-      rim=read(pose.rimMask)
-      assert(#rim==sprite.width*sprite.height,"Invalid rim mask size")
-      rimMasks[pose.rimMask]=rim
-    end
-    record("worldNormal","world_normal",normalMap(recenter(normal,-dx,dy),rim),i)
+    local rim=Channels.rimMaskPayload(sprite,i).bytes
+    local packedNormal=normalMap(normal,rim)
+    record("worldNormal","world_normal",recenter(packedNormal,-dx,dy,rgba(128,128,255,0)),i)
     if job.packets then
       local width,height=sprite.width,sprite.height
       local prefix=relative(job.packets,asset.id.."."..i)

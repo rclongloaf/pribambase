@@ -1,4 +1,4 @@
-"""Pixel bands shared by the projected material and the FBX texture exporter."""
+"""Rim-light shader inputs and the default inner band for legacy materials."""
 
 import math
 
@@ -6,10 +6,7 @@ import numpy as np
 
 
 DEFAULT_WIDTH = 1
-MAX_WIDTH = 64
 MASK_SOCKET = "Rim Mask"
-DEPTH_SOCKET = "Rim Depth"
-DEPTH_SCALE = 255
 STRENGTH_SOCKET = "Rim Strength"
 FADE_ANGLE_SOCKET = "Rim Fade Angle"
 DEFAULT_FADE_ANGLE = math.radians(30)
@@ -32,17 +29,3 @@ def inner_band(coverage, width):
             break
         interior = _interior(interior)
     return coverage & ~interior
-
-
-def edge_depth(coverage):
-    """Encode each inner band in one byte. Zero is outside the silhouette."""
-    depth = np.zeros(coverage.shape, dtype=np.uint8)
-    interior = coverage
-    for step in range(1, MAX_WIDTH + 1):
-        if not interior.any():
-            break
-        inner = _interior(interior)
-        depth[interior & ~inner] = step
-        interior = inner
-    depth[interior] = MAX_WIDTH + 1
-    return depth

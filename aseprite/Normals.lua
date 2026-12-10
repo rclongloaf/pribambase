@@ -42,6 +42,35 @@ function N.paintLayer(sprite, createNew)
     return layer
 end
 
+local function seedSmoothPaint(sprite, group, reference, cels)
+    if not group then return end
+    local starter = visit(group.layers, function(layer)
+        return layer.isImage and not layer.isReference and layer.properties(key).smoothSeededFrames ~= nil
+    end)
+    if not starter then return end
+    local properties = starter.properties(key)
+    local seeded = properties.smoothSeededFrames
+
+    for _,cel in ipairs(cels) do
+        local frame = cel.frame.frameNumber
+        if not seeded:find("," .. frame .. ",", 1, true) then
+            local authored = visit(group.layers, function(layer)
+                return layer.isImage and not layer.isReference and layer:cel(frame) ~= nil
+            end)
+            if not authored then
+                sprite:newCel(starter, frame, Image(cel.image), cel.position)
+            end
+            seeded = seeded .. frame .. ","
+        end
+    end
+    if #reference.cels == #sprite.frames then
+        properties.smoothSeededFrames = nil
+    else
+        -- Keep the record while other frames are still waiting for their first reference.
+        properties.smoothSeededFrames = seeded
+    end
+end
+
 function N.ensure(sprite, root)
     local group = N.group(sprite)
     if group == nil then
@@ -51,8 +80,12 @@ function N.ensure(sprite, root)
         group.isVisible = false
         group.properties(key, {role="channel", channel="normal", schema=1})
         group.color = Color{r=128, g=128, b=255}
+        N.paintLayer(sprite, false).properties(key).smoothSeededFrames = ","
+        local smooth = N.defaultLayer(sprite, "SMOOTH")
+        if smooth then seedSmoothPaint(sprite, group, smooth, smooth.cels) end
+    else
+        N.paintLayer(sprite, false)
     end
-    N.paintLayer(sprite, false)
     return group
 end
 
@@ -173,6 +206,9 @@ function N.receiveDefault(sprite, frame, image, mode)
             cel = reference:cel(frame)
             if cel == nil then
                 cel = sprite:newCel(reference, frame, image, Point(0, 0))
+                if mode == "SMOOTH" then
+                    seedSmoothPaint(sprite, N.group(sprite), reference, {cel})
+                end
             elseif not matches then
                 cel.image = image
                 cel.position = Point(0, 0)

@@ -4,13 +4,15 @@ local moduleDirectory = app.fs.filePath(debug.getinfo(1, "S").source:sub(2))
 local Normals = dofile(app.fs.joinPath(moduleDirectory, "Normals.lua"))
 
 local pluginKey = "lampysprites/pribambase"
+local schemaVersion = 8
 local sendKeys = {
     base_color="sendBaseColor",
     ao="sendAO",
     roughness="sendRoughness",
     metallic="sendMetallic",
     emission="sendEmission",
-    normal="sendNormal"
+    normal="sendNormal",
+    rim_mask="sendRimMask"
 }
 
 Channels.baseColorDefault = 204
@@ -59,6 +61,17 @@ Channels.definitions = {
             {name="Off", value=0},
             {name="Low", value=64},
             {name="Medium", value=128},
+            {name="Full", value=255}
+        }
+    },
+    {
+        id="rim_mask",
+        name="Rim Mask",
+        default=0,
+        previewOpacity=96,
+        presets={
+            {name="Off", value=0},
+            {name="Half", value=128},
             {name="Full", value=255}
         }
     }
@@ -222,7 +235,7 @@ end
 function Channels.ensurePaintDefaults(sprite, everyFrame)
     if not Channels.hasStructure(sprite) then return end
     for _,item in ipairs(Channels.definitions) do
-        fillPaintDefaults(sprite, item.id, everyFrame)
+        if item.id ~= "rim_mask" then fillPaintDefaults(sprite, item.id, everyFrame) end
     end
 end
 
@@ -234,7 +247,8 @@ end
 
 function Channels.needsMigration(sprite)
     if not Channels.hasStructure(sprite) then return false end
-    return (tonumber(properties(sprite).channelSchema) or 1) < 7
+    return (tonumber(properties(sprite).channelSchema) or 1) < schemaVersion
+        or Channels.group(sprite, "rim_mask") == nil
 end
 
 
@@ -295,6 +309,50 @@ function Channels.toggleSendEnabled(sprite, channel)
 end
 
 
+function Channels.unassignedRimMask(sprite)
+    if Channels.group(sprite, "rim_mask") then return nil end
+    return visit(sprite.layers, function(layer)
+        return layer.isImage and not layer.isReference and layer.name == "Rim Mask"
+            and properties(layer).role == nil
+    end)
+end
+
+
+local function ensureRimMask(sprite)
+    if Channels.group(sprite, "rim_mask") then return end
+    local existing = Channels.unassignedRimMask(sprite)
+    local item = definition("rim_mask")
+    local group = createGroup(sprite, find(sprite, "material-root"), item.name, "channel", item.id)
+    group.isVisible = false
+    if existing then
+        existing.parent = group
+        existing.isVisible = true
+        tag(existing, "channel-paint", item.id)
+        backingPaintLayer(sprite, item.id, false)
+        return
+    end
+    local paint = backingPaintLayer(sprite, item.id, true)
+    for frame=1,#sprite.frames do
+        local base = Channels.renderBaseColor(sprite, frame, true)
+        local image = Image(sprite.width, sprite.height, ColorMode.RGB)
+        local pixel = app.pixelColor
+        local white = pixel.rgba(255, 255, 255, 255)
+        local function covered(x, y)
+            return x >= 0 and x < sprite.width and y >= 0 and y < sprite.height
+                and pixel.rgbaA(base:getPixel(x, y)) >= 128
+        end
+        for it in image:pixels() do
+            local x, y = it.x, it.y
+            if covered(x, y) and not (covered(x-1, y) and covered(x+1, y)
+                and covered(x, y-1) and covered(x, y+1)) then
+                it(white)
+            end
+        end
+        sprite:newCel(paint, frame, image, Point(0, 0))
+    end
+end
+
+
 function Channels.initialize(sprite)
     if sprite == nil then error("Open a sprite before initializing material channels") end
     if sprite.colorMode ~= ColorMode.RGB then
@@ -337,7 +395,8 @@ function Channels.initialize(sprite)
         end
         if schema < 7 then Normals.migrate(sprite) end
         Normals.ensure(sprite, root)
-        if spriteProperties.channelSchema ~= 7 then spriteProperties.channelSchema = 7 end
+        ensureRimMask(sprite)
+        if schema < schemaVersion then spriteProperties.channelSchema = schemaVersion end
         return root, false
     end
 
@@ -355,17 +414,20 @@ function Channels.initialize(sprite)
     local material = createGroup(sprite, root, "Material Channels", "material-root")
     material.color = Color{r=255, g=174, b=72, a=255}
     for _,item in ipairs(Channels.definitions) do
-        local group = createGroup(sprite, material, item.name, "channel", item.id)
-        group.color = Color{r=item.default, g=item.default, b=item.default, a=255}
-        local paint = createLayer(sprite, group, "Paint", "channel-paint", item.id)
-        paint.opacity = item.previewOpacity
-        properties(paint).backing = true
-        properties(group).previewOpacity = item.previewOpacity
+        if item.id ~= "rim_mask" then
+            local group = createGroup(sprite, material, item.name, "channel", item.id)
+            group.color = Color{r=item.default, g=item.default, b=item.default, a=255}
+            local paint = createLayer(sprite, group, "Paint", "channel-paint", item.id)
+            paint.opacity = item.previewOpacity
+            properties(paint).backing = true
+            properties(group).previewOpacity = item.previewOpacity
+        end
     end
 
     Channels.ensurePaintDefaults(sprite, true)
     Normals.ensure(sprite, root)
-    properties(sprite).channelSchema = 7
+    ensureRimMask(sprite)
+    properties(sprite).channelSchema = schemaVersion
     return root, true
 end
 
@@ -397,8 +459,9 @@ local function drawLayer(destination, layer, frame, ignoreOwnVisibility, useSour
         return
     end
     if not layer.isImage then return end
+    local values = properties(layer)
     local cel = layer:cel(frame)
-    if cel == nil then
+    if cel == nil and values.channel ~= "rim_mask" then
         local heldFrame = -1
         for _,candidate in ipairs(layer.cels) do
             local candidateFrame = candidate.frame.frameNumber
@@ -409,7 +472,6 @@ local function drawLayer(destination, layer, frame, ignoreOwnVisibility, useSour
         end
     end
     if cel == nil then return end
-    local values = properties(layer)
     local previewOnly = values.role == "channel-paint"
     local sourceOpacity = useSourceOpacity and tonumber(values.baseSourceOpacity) or nil
     local layerOpacity = previewOnly and 255 or sourceOpacity or (layer.opacity or 255)
@@ -430,8 +492,8 @@ local function renderGroup(sprite, group, frame, defaultValue, useSourceOpacity)
 end
 
 
-function Channels.renderBaseColor(sprite, frame)
-    if not Channels.sendEnabled(sprite, "base_color") then
+function Channels.renderBaseColor(sprite, frame, ignoreSendFlag)
+    if not ignoreSendFlag and not Channels.sendEnabled(sprite, "base_color") then
         local result = Image(sprite.width, sprite.height, ColorMode.RGB)
         local value = Channels.baseColorDefault
         result:clear(app.pixelColor.rgba(value, value, value, 255))
@@ -461,6 +523,14 @@ function Channels.renderChannel(sprite, channel, frame)
         return renderGroup(sprite, nil, frame, item.default)
     end
     return renderGroup(sprite, Channels.group(sprite, item.id), frame, item.default)
+end
+
+
+function Channels.rimMaskPayload(sprite, frame)
+    local image = Channels.renderChannel(sprite, "rim_mask", frame)
+    local values = {}
+    for it in image:pixels() do values[#values+1] = string.char(grayscale(it())) end
+    return {width=image.width, height=image.height, bytes=table.concat(values)}
 end
 
 

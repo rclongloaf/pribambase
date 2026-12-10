@@ -12,7 +12,7 @@ from mathutils import Vector
 
 from . import scene_lighting, toon
 from .rim_mask import (
-    DEFAULT_FADE_ANGLE, DEFAULT_SECTOR_ANGLE, DEPTH_SOCKET, FADE_ANGLE_SOCKET, MASK_SOCKET, MIN_SECTOR_ANGLE,
+    DEFAULT_FADE_ANGLE, DEFAULT_SECTOR_ANGLE, FADE_ANGLE_SOCKET, MASK_SOCKET, MIN_SECTOR_ANGLE,
     SECTOR_ANGLE_SOCKET, STRENGTH_SOCKET,
 )
 
@@ -24,9 +24,9 @@ PROJECTION_ELEVATION = math.radians(30.0)
 CAMERA_ROTATION_X = math.radians(60.0)
 CAMERA_DISTANCE = 20.0
 PROJECTION_GROUP_NAME = "PB_GlobalProjection_v1"
-MASTER_GROUP_NAME = "PB_MasterShader_v12_EEVEE"
-MASTER_GROUP_SCHEMA = 12
-PROJECT_MATERIAL_SCHEMA = 17
+MASTER_GROUP_NAME = "PB_MasterShader_v13_EEVEE"
+MASTER_GROUP_SCHEMA = 13
+PROJECT_MATERIAL_SCHEMA = 18
 RENDER_ENGINE = 'BLENDER_EEVEE'
 RENDERER_ERROR = "Pribambase requires Blender 5.3 or later with EEVEE direct lighting."
 PIXEL_FILTER_SIZE = 0.01
@@ -359,7 +359,6 @@ def ensure_master_group() -> bpy.types.ShaderNodeTree:
     shadow_color = _new_group_socket(tree, toon.SHADOW_COLOR_SOCKET, 'INPUT', 'NodeSocketColor')
     shadow_color.default_value = (*toon.DEFAULT_SHADOW_COLOR, 1.0)
     _new_group_socket(tree, MASK_SOCKET, 'INPUT', 'NodeSocketFloat')
-    _new_group_socket(tree, DEPTH_SOCKET, 'INPUT', 'NodeSocketFloat')
     _new_group_socket(tree, STRENGTH_SOCKET, 'INPUT', 'NodeSocketFloat')
     fade = _new_group_socket(tree, FADE_ANGLE_SOCKET, 'INPUT', 'NodeSocketFloat')
     fade.default_value = DEFAULT_FADE_ANGLE
@@ -640,7 +639,7 @@ def ensure_project_material(
     links.new(packed.outputs['Alpha'], master.inputs['Emission Mask'])
     links.new(normal_texture.outputs['Color'], normal_map.inputs['Color'])
     links.new(normal_map.outputs['Normal'], master.inputs['Surface Normal'])
-    links.new(normal_texture.outputs['Alpha'], master.inputs[DEPTH_SOCKET])
+    links.new(normal_texture.outputs['Alpha'], master.inputs[MASK_SOCKET])
     layout = state_layout(scene)
     links.new(master.outputs['EEVEE Shader'], eevee_output.inputs['Surface'])
     material["pribambase_project_material"] = True

@@ -373,6 +373,54 @@ local preview = Channels.showPacked(channelSprite, 1)
 assert(preview.width == channelSprite.width, "ORME preview has the wrong width")
 preview:close()
 
+local rimSprite = Sprite(5, 5, ColorMode.RGB)
+app.activeSprite = rimSprite
+local key = "lampysprites/pribambase"
+local color = app.pixelColor.rgba
+local baseLayer = rimSprite.layers[1]
+local baseCel = baseLayer:cel(1)
+for y=1,3 do
+    for x=1,3 do baseCel.image:drawPixel(x, y, color(255, 0, 0, 255)) end
+end
+rimSprite:newEmptyFrame()
+local secondBase = Image(1, 1, ColorMode.RGB)
+secondBase:clear(color(255, 0, 0, 255))
+rimSprite:newCel(baseLayer, 2, secondBase, Point(4, 0))
+Channels.initialize(rimSprite)
+rimSprite:deleteLayer(Channels.group(rimSprite, "rim_mask"))
+rimSprite.properties(key).channelSchema = 7
+Channels.setSendEnabled(rimSprite, "base_color", false)
+assert(Channels.needsMigration(rimSprite))
+Channels.initialize(rimSprite)
+local rimPayload = Channels.rimMaskPayload(rimSprite, 1).bytes
+local edge = string.char(0,255,255,255,0)
+local middle = string.char(0,255,0,255,0)
+local blank = string.rep("\0", 5)
+assert(rimPayload == blank .. edge .. middle .. edge .. blank, "Default rim must be 1 px inside Base Color")
+assert(Channels.rimMaskPayload(rimSprite, 2).bytes == string.rep("\0", 4) .. "\255" .. string.rep("\0", 20),
+    "Rim migration must use the matching cel on each frame")
+local rimLayer = Channels.paintLayer(rimSprite, "rim_mask", false)
+rimLayer:cel(1).image:drawPixel(2, 2, color(128, 128, 128, 255))
+Channels.setPreviewOpacity(rimSprite, "rim_mask", 48)
+Channels.initialize(rimSprite)
+assert(Channels.rimMaskPayload(rimSprite, 1).bytes:byte(13) == 128, "Migration or preview erased artist rim paint")
+rimSprite:deleteCel(rimLayer:cel(2))
+assert(Channels.rimMaskPayload(rimSprite, 2).bytes == blank:rep(5), "Empty rim cels must not reuse another frame")
+rimSprite:close()
+
+local namedSprite = Sprite(3, 3, ColorMode.RGB)
+app.activeSprite = namedSprite
+local manualMask = namedSprite:newLayer()
+manualMask.name = "Rim Mask"
+local manualImage = Image(1, 1, ColorMode.RGB)
+manualImage:clear(color(92, 92, 92, 255))
+namedSprite:newCel(manualMask, 1, manualImage, Point(1, 2))
+Channels.initialize(namedSprite)
+assert(Channels.paintLayer(namedSprite, "rim_mask", false) == manualMask)
+assert(Channels.rimMaskPayload(namedSprite, 1).bytes:byte(8) == 92)
+assert(app.pixelColor.rgbaA(Channels.renderBaseColor(namedSprite, 1):getPixel(1, 2)) == 0)
+namedSprite:close()
+
 local persistenceSprite = Sprite(2, 2, ColorMode.RGB)
 app.activeSprite = persistenceSprite
 Channels.initialize(persistenceSprite)

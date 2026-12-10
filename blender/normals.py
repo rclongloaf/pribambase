@@ -13,14 +13,14 @@ import numpy as np
 from . import projection, util
 from .addon import addon
 from .messaging import encode
-from .rim_mask import DEPTH_SCALE, edge_depth
+from .rim_mask import DEFAULT_WIDTH, inner_band
 
 SCHEMA = 1
 REFERENCE_MODES = ("FLAT", "SMOOTH")
 BAKE_MATERIAL_NAME = "PB_GeometryNormalBake_v3"
 _generating = False
 _dirty: set[tuple[int, int]] = set()
-_rim_depth = {}
+_default_rim_masks = {}
 _material_bindings = {}
 
 
@@ -94,8 +94,9 @@ def _projected_coverage(scene, layout):
 
 
 def material_texture(scene):
-    """Pack live World Normal RGB and silhouette depth for scene-controlled rim width."""
+    """Pack World Normal RGB and the Aseprite rim mask into one shader texture."""
     source = material_image(scene)
+    rim = image_for(scene, "rim-mask")
     layout = projection.state_layout(scene)
     if layout is None:
         return source
@@ -104,7 +105,7 @@ def material_texture(scene):
     image = ensure_image(scene, "material", scene.frame_current, layout.width, layout.height)
     if image.alpha_mode != 'CHANNEL_PACKED':
         image.alpha_mode = 'CHANNEL_PACKED'
-    binding = (image, source, projection_key)
+    binding = (image, source, rim, projection_key)
     if _material_bindings.get(key) == binding:
         return image
 
@@ -114,27 +115,35 @@ def material_texture(scene):
         source.pixels.foreach_get(pixels.ravel())
     else:
         pixels[..., :3] = (.5, .5, 1)
-    cached = _rim_depth.get(key)
-    if cached is not None and cached[0] == projection_key:
-        depth = cached[1]
+    if rim is not None and tuple(rim.size) == (layout.width, layout.height):
+        rim_pixels = np.empty(shape, dtype=np.float32)
+        rim.pixels.foreach_get(rim_pixels.ravel())
+        pixels[..., 3] = rim_pixels[..., 3]
     else:
-        reference = default_image(scene)
-        if (cached is None and reference is not None and key not in _dirty
-                and tuple(reference.size) == (layout.width, layout.height)):
-            reference_pixels = np.empty(shape, dtype=np.float32)
-            reference.pixels.foreach_get(reference_pixels.ravel())
-            coverage = reference_pixels[..., 3] > .5
-        else:
-            coverage = _projected_coverage(scene, layout)
-        depth = edge_depth(coverage)
-        _rim_depth[key] = (projection_key, depth)
-    pixels[..., 3] = depth / DEPTH_SCALE
+        pixels[..., 3] = _default_rim_mask(scene, key, projection_key, shape)
     image.pixels.foreach_set(pixels.ravel())
     image.update()
     _pack_image(image)
-    image["pribambase_rim_depth"] = True
+    if "pribambase_rim_depth" in image:
+        del image["pribambase_rim_depth"]
     _material_bindings[key] = binding
     return image
+
+
+def _default_rim_mask(scene, key, projection_key, shape):
+    if (cached := _default_rim_masks.get(key)) is not None and cached[0] == projection_key:
+        return cached[1]
+    layout = projection_key[0]
+    reference = default_image(scene)
+    if reference is not None and key not in _dirty and tuple(reference.size) == (layout.width, layout.height):
+        pixels = np.empty(shape, dtype=np.float32)
+        reference.pixels.foreach_get(pixels.ravel())
+        coverage = pixels[..., 3] > .5
+    else:
+        coverage = _projected_coverage(scene, layout)
+    mask = inner_band(coverage, DEFAULT_WIDTH)
+    _default_rim_masks[key] = (projection_key, mask)
+    return mask
 
 
 def _pack_image(image):
@@ -186,13 +195,13 @@ def mark_geometry_dirty(scene, *, all_frames=False):
     for frame in frames:
         key = (scene.as_pointer(), frame)
         _dirty.add(key)
-        _rim_depth.pop(key, None)
+        _default_rim_masks.pop(key, None)
         _material_bindings.pop(key, None)
 
 
 def reset_runtime():
     _dirty.clear()
-    _rim_depth.clear()
+    _default_rim_masks.clear()
     _material_bindings.clear()
 
 
@@ -202,6 +211,9 @@ def resize_images(scene, old_layout, new_layout):
             projection.resize_image_canvas(image, old_layout, new_layout,
                                            fill_color=(0.5, 0.5, 1.0, 0.0))
             _pack_image(image)
+    for image in images(scene, "rim-mask"):
+        projection.resize_image_canvas(image, old_layout, new_layout)
+        _pack_image(image)
     mark_geometry_dirty(scene, all_frames=True)
 
 
@@ -365,7 +377,7 @@ def generate_default(scene, frame=None, *, send=False, force=False):
             if scene.frame_current != original_frame:
                 scene.frame_set(original_frame)
         _dirty.discard(key)
-        _rim_depth.pop(key, None)
+        _default_rim_masks.pop(key, None)
         _material_bindings.pop(key, None)
         projection.update_project_material(scene)
     if send:
@@ -397,24 +409,44 @@ def send_default(scene, frame=None):
     return sent
 
 
-def receive_painted(scene, width, height, frame, data):
-    """Receive 8-bit world RGB with Aseprite's top-left origin; no color transform."""
+def _received_pixels(scene, width, height, frame, data, channels):
     if not scene.frame_start <= frame <= scene.frame_end:
-        raise RuntimeError(f"Normal frame {frame} is outside the animation range")
+        raise RuntimeError(f"Texture frame {frame} is outside the animation range")
     layout = projection.state_layout(scene)
     if layout is None or (width, height) != (layout.width, layout.height):
-        raise RuntimeError("Normal texture does not match the shared projection canvas")
+        raise RuntimeError("Texture does not match the shared projection canvas")
     raw = np.asarray(data, dtype=np.uint8)
-    if raw.size != width * height * 4:
-        raise RuntimeError("Invalid normal texture payload length")
-    image = ensure_image(scene, "painted", frame, width, height)
-    pixels = raw.reshape(height, width, 4)[::-1].astype(np.float32) / 255.0
+    if raw.size != width * height * channels:
+        raise RuntimeError("Invalid texture payload length")
+    return raw.reshape(height, width, channels)[::-1].astype(np.float32) / 255.0
+
+
+def _store_received(scene, role, frame, pixels):
+    height, width, _ = pixels.shape
+    image = ensure_image(scene, role, frame, width, height)
+    if role == "rim-mask":
+        image.alpha_mode = 'CHANNEL_PACKED'
     image.pixels.foreach_set(pixels.ravel())
     image.update()
     _pack_image(image)
     _material_bindings.pop((scene.as_pointer(), frame), None)
-    projection.update_project_material(scene)
+    if frame == scene.frame_current:
+        projection.update_project_material(scene)
     return image
+
+
+def receive_painted(scene, width, height, frame, data):
+    """Receive world RGB and normal coverage with Aseprite's top-left origin."""
+    pixels = _received_pixels(scene, width, height, frame, data, 4)
+    return _store_received(scene, "painted", frame, pixels)
+
+
+def receive_rim_mask(scene, width, height, frame, data):
+    """Keep the per-frame mask available independently of reference normals."""
+    values = _received_pixels(scene, width, height, frame, data, 1)
+    pixels = np.zeros((height, width, 4), dtype=np.float32)
+    pixels[..., 3] = values[..., 0]
+    return _store_received(scene, "rim-mask", frame, pixels)
 
 
 class SB_OT_normal_generate(bpy.types.Operator):

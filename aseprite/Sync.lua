@@ -135,6 +135,7 @@ else
 
     local function messageChannel(opts)
         local image = opts.image
+        local bytes = image.bytes
         return string.pack(
             "<BHHI4s4s4I4",
             string.byte('P'),
@@ -143,8 +144,8 @@ else
             opts.frame,
             opts.channel,
             opts.source,
-            image.rowStride * image.height
-        ), image.bytes
+            #bytes
+        ), bytes
     end
 
 
@@ -206,6 +207,14 @@ else
                 ws:sendBinary(messageChannel{
                     image=normal, frame=frameNumber, channel="world-normal", source=name
                 })
+            end
+            if Channels.group(sprite, "rim_mask") then
+                local rim = Channels.rimMaskPayload(sprite, frameNumber)
+                if sentTexturePayloads:changed(sprite.id, name, frameNumber, "rim-mask", rim, new) then
+                    ws:sendBinary(messageChannel{
+                        image=rim, frame=frameNumber, channel="rim-mask", source=name
+                    })
+                end
             end
         else
             ws:sendBinary(messageImage{
@@ -527,7 +536,7 @@ else
         pause_app_change = true
         local ok, errorMessage = pcall(function()
             if not Channels.hasStructure(spr) or Channels.needsMigration(spr) then
-                app.transaction("Migrate Pribambase normal channel", function()
+                app.transaction("Migrate Pribambase channels", function()
                     Channels.initialize(spr)
                 end)
             end
@@ -623,15 +632,15 @@ else
         local changed = false
         local ok, errorMessage = pcall(function()
             local needsCanvas = Canvas.needsUpdate(target, width, height, originX, originY)
-            local needsChannels = Channels.needsMigration(target)
+            local needsChannels = target.colorMode == ColorMode.RGB
+                and (not Channels.hasStructure(target) or Channels.needsMigration(target))
             if needsCanvas or needsChannels then
                 app.transaction("Update Pribambase Canvas", function()
                     changed = Canvas.ensure(target, width, height, originX, originY)
-                    if Channels.hasStructure(target) then
-                        Channels.initialize(target)
-                        if changed then Channels.ensurePaintDefaults(target, true) end
-                    end
+                    if needsChannels then Channels.initialize(target) end
+                    if changed then Channels.ensurePaintDefaults(target, true) end
                 end)
+                changed = changed or needsChannels
             end
         end)
         pause_app_change = false
