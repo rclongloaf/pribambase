@@ -207,6 +207,7 @@ classes = (
     SB_OT_normal_generate,
     SB_OT_texture_list,
     SB_PT_panel_link,
+    SB_PT_scene_lighting,
 
     SB_OT_preferences,
     SB_OT_report
@@ -282,9 +283,11 @@ def repair_project_material():
             normals.migrate_scene(scene)
             normals.mark_geometry_dirty(scene, all_frames=True)
         scene = bpy.context.scene
-        if scene is not None and scene.sb_state.projection_material is not None:
-            projection.configure_renderer(scene)
-            projection.update_project_material(scene)
+        if scene is not None:
+            if scene.sb_state.projection_material is not None:
+                projection.configure_renderer(scene)
+                projection.update_project_material(scene)
+            projection.update_scene_lighting(scene)
     except Exception as error:
         print(f"Pribambase: could not upgrade project material: {error}")
 
@@ -319,14 +322,18 @@ def start():
 
 @persistent
 def sb_on_render_pre(scene):
-    if workspace.is_rendering() or scene.sb_state.projection_material is None:
+    if workspace.is_rendering():
         return
-    if scene.render.engine != projection.RENDER_ENGINE:
+    has_pair = scene.sb_state.projection_material is not None
+    if scene.render.engine != projection.RENDER_ENGINE and (
+            has_pair or any(projection.scene_lighting.materials(scene))):
         print("Pribambase: use Create / Repair Material to configure EEVEE before rendering.")
         return
     try:
-        projection.configure_renderer(scene)
-        projection.update_project_material(scene)
+        if has_pair:
+            projection.configure_renderer(scene)
+            projection.update_project_material(scene)
+        projection.update_scene_lighting(scene)
     except RuntimeError as error:
         print(f"Pribambase: {error}")
 

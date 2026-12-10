@@ -23,7 +23,7 @@
 import bpy
 from .addon import addon
 from . import workspace
-from . import projection
+from . import projection, scene_lighting
 from . import normals
 from . import pack_export
 import numpy as np
@@ -122,9 +122,6 @@ class SB_PT_panel_link(bpy.types.Panel):
         projected.prop(state, "projection_collection")
         projected.prop(state, "projection_image")
         projected.prop(state, "material_image")
-        projected.prop(state, "emission_strength")
-        projected.prop(state, "toon_steps")
-        projected.prop(state, "shadow_color")
         if scene.render.engine != projection.RENDER_ENGINE:
             projected.label(text="Create / Repair Material to configure EEVEE", icon='ERROR')
 
@@ -180,16 +177,6 @@ class SB_PT_panel_link(bpy.types.Panel):
         surface.label(text="Flat + Smooth references: " + ("ready" if reference else "not generated"))
         surface.label(text="Aseprite texture: " + (painted.name if painted else "waiting for sync"))
         surface.prop(state, "apply_world_normal")
-        rim = surface.row(align=True)
-        rim.prop(state, "rim_enabled")
-        width = rim.row(align=True)
-        width.enabled = state.rim_enabled
-        width.prop(state, "rim_width")
-        controls = surface.column(align=True)
-        controls.enabled = state.rim_enabled
-        controls.prop(state, "rim_strength")
-        controls.prop(state, "rim_fade_angle")
-        controls.prop(state, "rim_sector_angle")
         surface.operator("pribambase.normal_generate", text="Generate + Send Both References", icon='FILE_REFRESH')
 
         if addon.server_up:
@@ -233,3 +220,33 @@ class SB_PT_panel_link(bpy.types.Panel):
                     text=f"Render Dirty Frames ({len(dirty)})",
                     icon='RENDER_ANIMATION',
                 )
+
+
+class SB_PT_scene_lighting(bpy.types.Panel):
+    bl_label = "Scene Lighting"
+    bl_parent_id = SB_PT_panel_link.bl_idname
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+
+    @classmethod
+    def poll(cls, context):
+        return not projection.renderer_error(context.scene)
+
+    def draw(self, context):
+        scene = context.scene
+        state = scene.sb_state
+        layout = self.layout
+        layout.prop(state, "shadow_color")
+        layout.prop(state, "toon_steps")
+        layout.prop(state, "rim_enabled")
+        header, body = layout.panel("pribambase_rim_settings", default_closed=True)
+        header.label(text="Rim Settings")
+        if body is not None:
+            body.enabled = state.rim_enabled
+            body.prop(state, "rim_width")
+            body.prop(state, "rim_strength")
+            body.prop(state, "rim_fade_angle")
+            body.prop(state, "rim_sector_angle")
+        if any(not mat.is_editable and node.node_tree.name != projection.MASTER_GROUP_NAME
+               for mat, node in scene_lighting.materials(scene)):
+            layout.label(text="Update linked Pribambase materials in their source file", icon='ERROR')

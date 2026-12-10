@@ -167,9 +167,9 @@ def main() -> None:
             if node.get("pribambase_role") == "master"
         )
         master_tree = master.node_tree
-        assert material.get("pribambase_material_schema") == 15
+        assert material.get("pribambase_material_schema") == 17
         assert master_tree.name == projection.MASTER_GROUP_NAME
-        assert master_tree.get("pribambase_material_schema") == 10
+        assert master_tree.get("pribambase_material_schema") == 12
         assert master_tree.get("pribambase_ao_mode") == "light-weighted-eevee"
         assert master.outputs.get("EEVEE Shader") is not None
         assert tuple(master.inputs["Shadow Color"].default_value) == (0.25, 0.25, 0.25, 1)
@@ -177,6 +177,8 @@ def main() -> None:
         assert master.inputs.get("Roughness") is not None
         assert master.inputs.get("Metallic") is not None
         assert master.inputs.get("Emission Mask") is not None
+        assert master.inputs.get("Emission Strength") is None
+        assert not hasattr(state, "emission_strength")
         assert master.inputs.get("Surface Normal") is not None
         assert master.inputs["Toon Steps"].default_value == 6
         assert state.rim_enabled and state.rim_width == 1
@@ -227,6 +229,10 @@ def main() -> None:
         assert linked_from(role("ao-material-weight").inputs[1], "ao-smooth-metal")
         assert linked_from(role("ao-by-material").inputs[1], "ao-material-weight")
         assert linked_from(role("ao-lit-color").inputs[1], "eevee-reflections")
+        emission_color = role("emission-color")
+        assert emission_color.operation == 'SCALE'
+        assert emission_color.inputs[0].links[0].from_socket == group_input.outputs['Base Color']
+        assert emission_color.inputs['Scale'].links[0].from_socket == group_input.outputs['Emission Mask']
         assert linked_from(role("eevee-final-color").inputs[2], "emission-color")
         assert linked_from(role("eevee-output").inputs['Color'], "eevee-final-color")
         output_targets = {
@@ -235,8 +241,6 @@ def main() -> None:
             if node.type == 'OUTPUT_MATERIAL'
         }
         assert output_targets == {"eevee-material-output": "EEVEE"}
-        state.emission_strength = 3.5
-        assert master.inputs["Emission Strength"].default_value == 3.5
         state.toon_steps = 8
         assert master.inputs["Toon Steps"].default_value == 8
         state.shadow_color = (0.125, 0.25, 0.5)
@@ -251,16 +255,17 @@ def main() -> None:
         del state["shadow_color"]
         state["shadow_fill_strength"] = 0.5
         state["shadow_fill_color"] = (0.25, 0.5, 1)
+        state["emission_strength"] = 3.5
         material["pribambase_material_schema"] = 14
         projection.update_project_material(scene)
-        assert material.get("pribambase_material_schema") == 15
+        assert material.get("pribambase_material_schema") == 17
         master = next(
             node
             for node in material.node_tree.nodes
             if node.get("pribambase_role") == "master"
         )
         assert master.node_tree.name == projection.MASTER_GROUP_NAME
-        assert master.inputs["Emission Strength"].default_value == 3.5
+        assert master.inputs.get("Emission Strength") is None and "emission_strength" not in state
         assert master.inputs["Toon Steps"].default_value == 8
         assert tuple(state.shadow_color) == (0.125, 0.25, 0.5)
         assert tuple(master.inputs["Shadow Color"].default_value) == (0.125, 0.25, 0.5, 1)
@@ -319,17 +324,18 @@ def main() -> None:
         packed_normal = normal_texture.image
         assert packed_normal == normals.material_texture(scene) and packed_normal != painted
         assert packed_normal.alpha_mode == 'CHANNEL_PACKED'
-        assert master.inputs["Rim Mask"].links[0].from_socket == normal_texture.outputs["Alpha"]
+        assert master.inputs["Rim Depth"].links[0].from_socket == normal_texture.outputs["Alpha"]
         rgba = np.asarray(packed_normal.pixels[:]).reshape(canvas.height, canvas.width, 4)
         assert np.allclose(rgba[..., :3], np.asarray(painted_pixels).reshape(rgba.shape)[..., :3])
         silhouette = np.asarray(reference_pixels).reshape(rgba.shape)[..., 3] > .5
         neighbors = np.pad(silhouette, 1)
         interior = (neighbors[2:, 1:-1] & neighbors[:-2, 1:-1]
                     & neighbors[1:-1, 2:] & neighbors[1:-1, :-2])
-        assert np.array_equal(rgba[..., 3], silhouette & ~interior)
+        depth = np.rint(rgba[..., 3] * 255).astype(int)
+        assert np.array_equal(depth == 1, silhouette & ~interior)
+        assert np.count_nonzero((depth > 0) & (depth <= 2)) > np.count_nonzero(depth == 1)
         state.rim_width = 2
-        wider = np.asarray(packed_normal.pixels[:]).reshape(rgba.shape)[..., 3]
-        assert wider.sum() > rgba[..., 3].sum()
+        assert np.array_equal(np.asarray(packed_normal.pixels[:]).reshape(rgba.shape)[..., 3], rgba[..., 3])
         state.rim_width = 1
         expanded = projection.Layout(canvas.min_x, canvas.min_y, canvas.max_x + 2, canvas.max_y + 2)
         projection.set_state_layout(scene, expanded)
@@ -348,8 +354,36 @@ def main() -> None:
         state.apply_world_normal = True
         state.rim_enabled = False
         assert master.inputs["Rim Strength"].default_value == 0
-        assert normal_texture.image == painted
+        assert normal_texture.image == packed_normal
         state.rim_enabled = True
+
+        # A second asset keeps its texture bindings when the old shader is upgraded.
+        other_material = material.copy()
+        other_nodes = {node.get("pribambase_role"): node for node in other_material.node_tree.nodes}
+        other_master = other_nodes["master"]
+        legacy_master = other_master.node_tree.copy()
+        legacy_master.name = "PB_MasterShader_v11_Legacy"
+        legacy_master.interface.new_socket(name='Emission Strength', in_out='INPUT', socket_type='NodeSocketFloat')
+        other_master.node_tree = legacy_master
+        other_master.inputs['Emission Strength'].default_value = 0.75
+        other_albedo = image.copy()
+        other_orme = orme.copy()
+        other_nodes["albedo"].image = other_albedo
+        other_nodes["orme"].image = other_orme
+        other_mesh = bpy.data.meshes.new("Other Asset")
+        other_mesh.materials.append(other_material)
+        other_object = bpy.data.objects.new("Other Asset", other_mesh)
+        scene.collection.objects.link(other_object)
+        state.shadow_color = (0.25, 0.25, 0.5)
+        assert other_master.node_tree == master.node_tree
+        assert other_master.inputs.get('Emission Strength') is None
+        assert other_nodes["albedo"].image == other_albedo
+        assert other_nodes["orme"].image == other_orme
+        assert other_master.inputs['Base Color'].links[0].from_node == other_nodes["albedo"]
+        assert other_master.inputs['Emission Mask'].links[0].from_node == other_nodes["orme"]
+        bpy.data.objects.remove(other_object, do_unlink=True)
+        bpy.data.meshes.remove(other_mesh)
+        bpy.data.materials.remove(other_material)
 
         # Per-frame binding never displays the preceding frame's painted map.
         scene.frame_set(2)

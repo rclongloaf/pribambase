@@ -29,17 +29,20 @@ from .rim_mask import DEFAULT_FADE_ANGLE, DEFAULT_SECTOR_ANGLE, DEFAULT_WIDTH, M
 from .toon import DEFAULT_SHADOW_COLOR, DEFAULT_STEPS, MAX_STEPS
 
 
-def _update_project_material(self, context) -> None:
-    from . import projection
-
-    projection.update_project_material(context.scene)
-
-
 def _update_surface(self, context) -> None:
     from . import projection, workspace
 
     projection.update_project_material(context.scene)
     workspace.mark_current_frame_dirty(context.scene)
+
+
+def _update_scene_lighting(self, context) -> None:
+    from . import projection, workspace
+
+    scene = self.id_data
+    scene.update_tag()
+    projection.update_scene_lighting(scene)
+    workspace.mark_current_frame_dirty(scene)
 
 
 class SB_State(bpy.types.PropertyGroup):
@@ -128,22 +131,13 @@ class SB_State(bpy.types.PropertyGroup):
 
     material_frame: bpy.props.IntProperty(default=0, options={'HIDDEN'})
 
-    emission_strength: bpy.props.FloatProperty(
-        name="Emission Strength",
-        description="Brightness applied where the Aseprite Emission channel is white",
-        default=2.0,
-        min=0.0,
-        max=100.0,
-        update=_update_project_material,
-    )
-
     toon_steps: bpy.props.IntProperty(
         name="Toon Steps",
         description="Angular diffuse bands over 90 degrees. Set 0 for smooth lighting",
         default=DEFAULT_STEPS,
         min=0,
         max=MAX_STEPS,
-        update=_update_project_material,
+        update=_update_scene_lighting,
     )
 
     shadow_color: bpy.props.FloatVectorProperty(
@@ -154,14 +148,14 @@ class SB_State(bpy.types.PropertyGroup):
         default=DEFAULT_SHADOW_COLOR,
         min=0.0,
         max=1.0,
-        update=_update_surface,
+        update=_update_scene_lighting,
     )
 
     rim_enabled: bpy.props.BoolProperty(
         name="Rim Lighting",
         description="Light the projected silhouette from sources behind the object",
         default=True,
-        update=_update_surface,
+        update=_update_scene_lighting,
     )
 
     rim_width: bpy.props.IntProperty(
@@ -170,7 +164,7 @@ class SB_State(bpy.types.PropertyGroup):
         default=DEFAULT_WIDTH,
         min=1,
         max=MAX_WIDTH,
-        update=_update_surface,
+        update=_update_scene_lighting,
     )
 
     rim_strength: bpy.props.FloatProperty(
@@ -179,7 +173,7 @@ class SB_State(bpy.types.PropertyGroup):
         default=1.0,
         min=0.0,
         soft_max=4.0,
-        update=_update_surface,
+        update=_update_scene_lighting,
     )
 
     rim_fade_angle: bpy.props.FloatProperty(
@@ -189,7 +183,7 @@ class SB_State(bpy.types.PropertyGroup):
         default=DEFAULT_FADE_ANGLE,
         min=0.0,
         max=math.pi / 2,
-        update=_update_surface,
+        update=_update_scene_lighting,
     )
 
     rim_sector_angle: bpy.props.FloatProperty(
@@ -199,7 +193,7 @@ class SB_State(bpy.types.PropertyGroup):
         default=DEFAULT_SECTOR_ANGLE,
         min=MIN_SECTOR_ANGLE,
         max=math.pi / 2,
-        update=_update_surface,
+        update=_update_scene_lighting,
     )
 
     normal_schema: bpy.props.IntProperty(default=0, options={'HIDDEN'})

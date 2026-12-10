@@ -87,7 +87,7 @@ def main() -> None:
         assert projection_manifest["pixels_per_unit"] == 20.0
         assert projection_manifest["collection"] == "PB_Projected"
         assert projection_manifest["material_image"] == "PB_Roundtrip_Cube_ORME"
-        assert projection_manifest["emission_strength"] == 2.0
+        assert "emission_strength" not in projection_manifest
         assert projection_manifest["canvas"]["width"] == 64
         assert projection_manifest["canvas"]["height"] == 64
         assert projection_manifest["canvas"]["origin_x"] == 32
@@ -110,7 +110,7 @@ def main() -> None:
         assert (canvas.origin_x, canvas.origin_y) == (32, 32)
         material = state.projection_material
         assert material is not None and material.get("pribambase_project_material")
-        assert material.get("pribambase_material_schema") == 9
+        assert material.get("pribambase_material_schema") == projection.PROJECT_MATERIAL_SCHEMA
         projection_nodes = [
             node
             for node in material.node_tree.nodes

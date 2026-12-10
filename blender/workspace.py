@@ -11,7 +11,7 @@ from pathlib import Path
 import bpy
 
 from . import util
-from . import projection
+from . import projection, scene_lighting
 from .addon import addon
 from .messaging import encode
 from .render import get_render_image, remove_render_image
@@ -98,7 +98,6 @@ def workspace_manifest(scene: bpy.types.Scene, manifest_path: Path) -> dict[str,
             "material": material.name if material is not None else "",
             "image": state.projection_image.name if state.projection_image is not None else "",
             "material_image": state.material_image.name if state.material_image is not None else "",
-            "emission_strength": state.emission_strength,
             "toon_steps": state.toon_steps,
             "shadow_color": list(state.shadow_color),
             "rim_enabled": state.rim_enabled,
@@ -172,7 +171,8 @@ def load_manifest(scene: bpy.types.Scene, manifest_path: Path) -> None:
     state.auto_render_on_save = bool(sync.get("auto_render_on_save", False))
     state.follow_frame = bool(sync.get("follow_frame", True))
     if isinstance(normal_data, dict):
-        state.apply_world_normal = bool(normal_data.get(
+        # Rebind the new pair below before updating a normal map.
+        state["apply_world_normal"] = bool(normal_data.get(
             "apply_world_normal", normal_data.get("apply_generated_normal", True)))
     if isinstance(projection_data, dict) and projection_data:
         profile = str(projection_data.get("profile", ""))
@@ -190,17 +190,17 @@ def load_manifest(scene: bpy.types.Scene, manifest_path: Path) -> None:
         state.projection_material = bpy.data.materials.get(material_name)
         state.projection_image = bpy.data.images.get(image_name)
         state.material_image = bpy.data.images.get(material_image_name)
-        state.emission_strength = float(projection_data.get("emission_strength", 2.0))
-        state.toon_steps = int(projection_data.get("toon_steps", state.toon_steps))
-        if (shadow_color := projection.saved_shadow_color(projection_data)) is not None:
-            state.shadow_color = shadow_color
-        state.rim_width = int(projection_data.get("rim_width", state.rim_width))
-        state.rim_strength = float(projection_data.get("rim_strength", state.rim_strength))
-        if "rim_fade_angle" in projection_data:
-            state.rim_fade_angle = math.radians(float(projection_data["rim_fade_angle"]))
-        if "rim_sector_angle" in projection_data:
-            state.rim_sector_angle = math.radians(float(projection_data["rim_sector_angle"]))
-        state.rim_enabled = bool(projection_data.get("rim_enabled", state.rim_enabled))
+        if not any(state.is_property_set(name) for name in scene_lighting.PROPERTIES):
+            state.toon_steps = int(projection_data.get("toon_steps", state.toon_steps))
+            if (shadow_color := projection.saved_shadow_color(projection_data)) is not None:
+                state.shadow_color = shadow_color
+            state.rim_width = int(projection_data.get("rim_width", state.rim_width))
+            state.rim_strength = float(projection_data.get("rim_strength", state.rim_strength))
+            if "rim_fade_angle" in projection_data:
+                state.rim_fade_angle = math.radians(float(projection_data["rim_fade_angle"]))
+            if "rim_sector_angle" in projection_data:
+                state.rim_sector_angle = math.radians(float(projection_data["rim_sector_angle"]))
+            state.rim_enabled = bool(projection_data.get("rim_enabled", state.rim_enabled))
         state.projection_padding = int(projection_data.get("padding", 2))
         state.projection_auto_grow = bool(projection_data.get("auto_grow", True))
         canvas = projection_data.get("canvas", {})
@@ -518,19 +518,21 @@ def on_depsgraph_update(scene: bpy.types.Scene, depsgraph) -> None:
         from . import normals
 
         normals.mark_geometry_dirty(scene, all_frames=True)
-    if bounds_changed and scene.sb_state.rim_enabled and scene.sb_state.projection_material is not None:
-        if not bpy.app.timers.is_registered(_rim_material_timer):
-            bpy.app.timers.register(_rim_material_timer, first_interval=0.05)
+    if (bounds_changed and scene.sb_state.projection_material is not None
+            or any(isinstance(item, bpy.types.Collection) for item in updated)):
+        if not bpy.app.timers.is_registered(_material_refresh_timer):
+            bpy.app.timers.register(_material_refresh_timer, first_interval=0.05)
     # The scene camera is only a viewing aid. Guides always use the canonical
     # global projection camera, so moving the user's camera is intentionally ignored.
     if render_changed and addon.server_up:
         mark_current_frame_dirty(scene)
 
 
-def _rim_material_timer():
+def _material_refresh_timer():
     scene = getattr(bpy.context, "scene", None)
     if scene is not None and hasattr(scene, "sb_state") and not is_rendering():
         projection.update_project_material(scene)
+        projection.update_scene_lighting(scene)
     return None
 
 
@@ -636,7 +638,7 @@ def on_save(scene: bpy.types.Scene) -> None:
 
 def reset_runtime() -> None:
     global _rendering, _batch_restore_frame, _last_projection_frame, _last_error
-    for timer in (_auto_render_timer, _batch_render_timer, _normal_frame_timer, _rim_material_timer):
+    for timer in (_auto_render_timer, _batch_render_timer, _normal_frame_timer, _material_refresh_timer):
         if bpy.app.timers.is_registered(timer):
             bpy.app.timers.unregister(timer)
     _dirty_frames.clear()

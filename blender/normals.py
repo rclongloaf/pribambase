@@ -13,14 +13,14 @@ import numpy as np
 from . import projection, util
 from .addon import addon
 from .messaging import encode
-from .rim_mask import inner_band
+from .rim_mask import DEPTH_SCALE, edge_depth
 
 SCHEMA = 1
 REFERENCE_MODES = ("FLAT", "SMOOTH")
 BAKE_MATERIAL_NAME = "PB_GeometryNormalBake_v3"
 _generating = False
 _dirty: set[tuple[int, int]] = set()
-_rim_coverage = {}
+_rim_depth = {}
 _material_bindings = {}
 
 
@@ -94,18 +94,17 @@ def _projected_coverage(scene, layout):
 
 
 def material_texture(scene):
-    """Pack live World Normal RGB and the geometry-only rim band into one image."""
-    state = scene.sb_state
+    """Pack live World Normal RGB and silhouette depth for scene-controlled rim width."""
     source = material_image(scene)
     layout = projection.state_layout(scene)
-    if not state.rim_enabled or layout is None:
+    if layout is None:
         return source
     key = (scene.as_pointer(), scene.frame_current)
-    projection_key = (layout, projection.pixels_per_unit(scene))
+    projection_key = (layout, projection.pixels_per_unit(scene), projection.projection_collection(scene), _asset(scene))
     image = ensure_image(scene, "material", scene.frame_current, layout.width, layout.height)
     if image.alpha_mode != 'CHANNEL_PACKED':
         image.alpha_mode = 'CHANNEL_PACKED'
-    binding = (image, source, projection_key, state.rim_width)
+    binding = (image, source, projection_key)
     if _material_bindings.get(key) == binding:
         return image
 
@@ -115,9 +114,9 @@ def material_texture(scene):
         source.pixels.foreach_get(pixels.ravel())
     else:
         pixels[..., :3] = (.5, .5, 1)
-    cached = _rim_coverage.get(key)
+    cached = _rim_depth.get(key)
     if cached is not None and cached[0] == projection_key:
-        coverage = cached[1]
+        depth = cached[1]
     else:
         reference = default_image(scene)
         if (cached is None and reference is not None and key not in _dirty
@@ -127,11 +126,13 @@ def material_texture(scene):
             coverage = reference_pixels[..., 3] > .5
         else:
             coverage = _projected_coverage(scene, layout)
-        _rim_coverage[key] = (projection_key, coverage)
-    pixels[..., 3] = inner_band(coverage, state.rim_width)
+        depth = edge_depth(coverage)
+        _rim_depth[key] = (projection_key, depth)
+    pixels[..., 3] = depth / DEPTH_SCALE
     image.pixels.foreach_set(pixels.ravel())
     image.update()
     _pack_image(image)
+    image["pribambase_rim_depth"] = True
     _material_bindings[key] = binding
     return image
 
@@ -185,13 +186,13 @@ def mark_geometry_dirty(scene, *, all_frames=False):
     for frame in frames:
         key = (scene.as_pointer(), frame)
         _dirty.add(key)
-        _rim_coverage.pop(key, None)
+        _rim_depth.pop(key, None)
         _material_bindings.pop(key, None)
 
 
 def reset_runtime():
     _dirty.clear()
-    _rim_coverage.clear()
+    _rim_depth.clear()
     _material_bindings.clear()
 
 
@@ -364,7 +365,7 @@ def generate_default(scene, frame=None, *, send=False, force=False):
             if scene.frame_current != original_frame:
                 scene.frame_set(original_frame)
         _dirty.discard(key)
-        _rim_coverage.pop(key, None)
+        _rim_depth.pop(key, None)
         _material_bindings.pop(key, None)
         projection.update_project_material(scene)
     if send:

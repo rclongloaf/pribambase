@@ -23,7 +23,6 @@
     "material": "PB_Roundtrip_Cube_Projected",
     "image": "RoundtripTexture",
     "material_image": "PB_Roundtrip_Cube_ORME",
-    "emission_strength": 2.0,
     "padding": 2,
     "auto_grow": true,
     "canvas": {
